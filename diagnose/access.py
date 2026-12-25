@@ -53,7 +53,8 @@ def public_url(url):
 # A relative reference can be a bare file or just a query. Signals wrap the
 # original field under "value", and evidence rows identify it with "key".
 _URL_FIELD = re.compile(
-    r"(?:^|[:_])(?:urls?|href|src|image|canonical|location|sameAs|mainEntityOfPage|@id)$"
+    r"urls?$|(?:^|[:_])(?:href|src|image|video|audio|player|stream|canonical|location|"
+    r"sameAs|mainEntityOfPage|@id|thumbnail|logo|target|download|embed)$"
     r"|地址$|空替代文本的图片|^(?:sampled|sampled_products|链接)$", re.I)
 _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", re.I)
 
@@ -73,6 +74,26 @@ def public_data(value, field=""):
     if field in ("raw", "raw_preview", "__raw_preview", "html"):
         return "（含查询参数的原始片段已省略）"
     return _URL_IN_TEXT.sub(r"\1", value)
+
+
+_ACCESS_COPY = re.compile(
+    r"\b(?:seconds?|moments?|waiting|redirect(?:ing|ed)?|verification|security check|"
+    r"security of|connection|checking|processing|processed|stay on|automatically|captcha|"
+    r"sign[ -]?in|log[ -]?in|credentials|authenticate|authentication|puzzle|challenge|"
+    r"one[ -]time code|account details|password|passcode|not a robot|prove you are human)\b"
+    r"|\b(?:enter|provide|type|use|confirm|submit|reset|forgot|fill in)\b.*"
+    r"\b(?:email|e-mail|account|passcode|code|user ?name|details|access|identity|continue)\b"
+    r"|\b(?:select|choose|click|tap|press|drag|solve|complete|check|follow)\b.*"
+    r"\b(?:all|each|images?|squares?|tiles?|button|box|slider|confirm|steps?|continue|proceed)\b"
+    r"|稍候|稍等|等待|安全检查|验证|登录|跳转|人机|验证码|密码|拼图"
+    r"|(?:选择|点击|按住|拖动|完成|填写|输入).*(?:图片|按钮|确认|继续|邮箱|账号|帐号|滑块)", re.I)
+
+
+def _independent_sentence(sentence, instructions):
+    if instructions.search(sentence) or _ACCESS_COPY.search(sentence):
+        return False
+    return (len(re.findall(r"[^\W\d_]+", sentence)) >= 4
+            or len(re.findall(r"[\u3400-\u9fff]", sentence)) >= 6)
 
 
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
@@ -116,36 +137,14 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     for tag in doc.select("h1,h2,h3,h4,h5,h6,button,label,[role=dialog],"
                           "[id*=challenge i],[class*=challenge i],[id*=captcha i],[class*=captcha i]"):
         tag.decompose()
-    interstitial = re.compile(
-        r"\b(?:seconds?|moments?|waiting|redirect(?:ing|ed)?|verification|security check|"
-        r"security of|connection|checking|processing|processed|stay on|automatically|captcha|"
-        r"sign in|log in|login|credentials|authenticate|authentication)\b"
-        r"|稍候|稍等|等待|安全检查|验证|登录|跳转", re.I)
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
-    # A page-level instruction and its surrounding instructions form one region.
-    # Short ancillary copy in the same region isn't an independent document.
-    gate = (script and instructions.search(independent)) or (
-        login and re.search(r"sign[ -]?in|log[ -]?in|登录", title + " " + independent, re.I))
     substantive = False
     if doc.body and (hint or script or login):
-        visited = set()
-        for node in doc.body.strings:
-            block = node.find_parent(["p", "article", "section", "div", "main", "body"])
-            if block is None or id(block) in visited:
-                continue
-            visited.add(id(block))
-            text_block = block.get_text(" ", strip=True)
-            if gate and (instructions.search(text_block) or
-                         (not node.find_parent(["article", "section"]) and len(text_block) < 160)):
-                continue
-            for sentence in re.split(r"(?<=[.!?。！？])\s*", text_block):
-                if instructions.search(sentence) or interstitial.search(sentence):
-                    continue
-                if len(re.findall(r"[^\W\d_]+", sentence)) >= 4 or len(re.findall(r"[\u3400-\u9fff]", sentence)) >= 6:
-                    substantive = True
-                    break
-            if substantive:
-                break
+        # Evaluate the same visible sentences for every wrapper. A task prompt
+        # and its instructions can occupy separate elements or a single line.
+        copy = doc.body.get_text(" ", strip=True)
+        substantive = any(_independent_sentence(s, instructions)
+                          for s in re.split(r"(?<=[.!?。！？])\s*", copy))
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":

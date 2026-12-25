@@ -492,6 +492,60 @@ for i, probes in enumerate((legacy_bots["probes"][:1], legacy_bots["probes"][:-1
     r = audit(name + "-audit", "--work", out / name)
     assert r["dimensions"]["platform"] is None and r["score"] == 34
 assert not attempts
+# The same visible text must have the same result, regardless of its container.
+for tag in ("main", "section", "article", "div"):
+    for i, (heading, copy, form, readable) in enumerate((
+        ("Just a moment", "Verify you are human. Select all squares showing bridges.", widget, False),
+        ("Sign in", "Enter your account details to proceed.", '<form><input type="password"></form>', False),
+        ("Just a moment", "Place the lamp behind your shoulder to reduce glare.", widget, True),
+    )):
+        fixtures[base] = (200, f"<html><head><title>{heading}</title>{js}</head>"
+                          f"<body><{tag}><p>{copy}</p>{form}</{tag}></body></html>", {})
+        requests.clear()
+        r = audit(f"container-{tag}-{i}", "--url", base, "--allow-network", "--probe-bots")
+        assert r["readable"] == readable
+        if not readable:
+            assert r["score"] is None and len(requests) == 1 and [c["key"] for c in r["checks"]] == ["access"]
+
+fixtures.clear()
+fixtures[base] = (200, document("<p>" + "Set your lamp beside the book. " * 80 + "</p>"), {})
+for i, request in enumerate(("官网诊断，限当前这个页面", "请检查官网这个产品详情页", "检查范围限定为该页面")):
+    requests.clear()
+    r = audit(f"target-{i}", "--request", request, "--allow-network", "--url", base)
+    assert r["mode"] == "page" and len(requests) == 1
+requests.clear()
+audit("unknown-limit", "--request", "官网诊断，限部分栏目", "--url", base, "--allow-network", reject=True)
+assert not requests
+
+save("legacy-gate/fetch.json", dict(load(gate_work / "fetch.json"), url=base + "?locale=en"))
+save("legacy-gate/access.json", {"observations": [
+    dict(url=base, state="challenge", label="明确挑战", ua="Browser", simulated=False,
+         status=200, headers={"sg-captcha": "challenge"}, features=[])]})
+r = audit("legacy-query", "--work", gate_work)
+assert r["score"] is None and [c["key"] for c in r["checks"]] == ["access"]
+
+fixtures[base + "robots.txt"] = (200, "User-agent: *\nDisallow: /\n", {})
+r = audit("robots-cap", "--url", base, "--allow-network", "--probe-bots")
+batch = out / "robots-cap/work"
+assert r["dimensions"]["platform"] == 60 and load(batch / "bots.json")["robots_cap_applied"]
+assert "封顶" in (out / "robots-cap/report.html").read_text()
+requests.clear()
+assert audit("robots-replay", "--work", batch)["score"] == r["score"]
+(out / "unverified").mkdir()
+for part in batch.glob("*.json"):
+    if part.name != "robots.json":
+        save("unverified/" + part.name, load(part))
+assert audit("unverified-cap", "--work", out / "unverified")["dimensions"]["platform"] is None
+assert not requests
+
+media = '<meta property="og:video" content="clip.mp4?q=do-not-export">' + (
+    '<script type="application/ld+json">' + json.dumps(
+        {"@type": "Product", "image": [{"contentUrl": "lamp.jpg?q=do-not-export"}]}) + "</script>")
+fixtures[base] = (200, document("Why use a lamp? To see your book.", media), {})
+r = audit("media", "--allow-network", "--url", base, "--cache-dir", out / "media/cache")
+assert "Why use a lamp?" in str(r)
+assert all("do-not-export" not in p.read_text() for p in (out / "media").rglob("*.json"))
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

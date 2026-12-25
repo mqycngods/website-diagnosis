@@ -143,9 +143,8 @@ def _apply_robots_cap(bots: dict, robots: dict) -> dict:
             bots["robots_cap_reason"] = (
                 f"robots.txt 对 {len(blocked_names)} 个爬虫声明全禁"
                 f"（{'、'.join(blocked_names[:4])}{' 等' if len(blocked_names) > 4 else ''}）。"
-                "UA 重放实测虽全部可达，但配置意图与现状矛盾——爬虫当前忽略 robots 继续抓，"
-                "一旦其政策收紧，可达性将即刻归零。实测分由 100 封顶至 60，"
-                "修复 robots.txt 后自动恢复。")
+                f"本批模拟 UA 对照得分为 {score}，按声明封顶至 60。"
+                "请对照站点策略和访问日志，核实平台实际访问情况。")
     return bots
 
 

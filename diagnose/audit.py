@@ -54,8 +54,15 @@ def mode_for(args):
     text = args.request.strip()
     negative = r"(?:不要|不用|无需|不必|禁止|别|不|勿|严禁|no\b|without\b|do not\b|don't\b)"
     deep = r"(?:深度|深查|deep\b)"
-    single = (r"(?:单页|单篇|这一页|这个页面|本页|此页|这页|首页|主页|当前页|"
-              r"single page|home\s?page|(?:只|仅|限于|only)[^，,。；;]*(?:页|URL|链接|网址))")
+    narrow = r"(?:只|仅|限|范围|only)"
+    # Resolve a singular object before considering generic site or mode words.
+    single = (r"单页|单篇|首页|主页|single page|home\s?page|"
+              r"(?:这|该|本|此|当前|指定|给出)(?:一|1)?(?:个|篇|张)?的?"
+              r"(?:产品|商品|文章|新闻|博客|服务|分类|详情|落地|网)*(?:页|文章|链接|网址|URL)|"
+              r"(?:一个|一篇|一张)(?:网页|页面|文章|链接)|"
+              + narrow + r"[^，,。；;]*(?:页|URL|链接|网址|文章)")
+    whole = (r"(?:只|仅|仅限|限于|only)\s*(?:做|查|检查|诊断)?"
+             r"(?:标准|深度|整站|全站|官网|站点)+(?:检查|诊断)?")
     site = r"(?:官网|整站|全站|站点|标准|website|site audit)"
     denied = []
     positive = []
@@ -83,6 +90,10 @@ def mode_for(args):
             raise ValueError("请求限制联网，未开始采集")
     if args.html or re.search(single, text, re.I):
         mode = "page"
+    elif args.allow_network and any(
+            re.search(narrow, clause, re.I) and not re.fullmatch(whole, clause.strip(), re.I)
+            for clause in positive):
+        raise ValueError("未能确定限定的检查对象，未开始采集")
     elif re.search(deep, text, re.I):
         if re.search(r"标准|(?:仅|只).{0,4}(?:官网|站点|整站)", text):
             raise ValueError("标准和深度范围冲突")
@@ -99,9 +110,7 @@ def mode_for(args):
     if args.probe_bots and (not args.allow_network or mode == "page"):
         raise ValueError("模拟 UA 需要单独授权站级采集")
     if args.allow_network and args.request and mode == "standard":
-        narrow = re.search(r"只|仅|限于|only", text, re.I)
-        whole = re.search(r"标准|整站|全站|(?:官网|站点)(?:诊断|检查)?$", text, re.I)
-        if not re.search(site, text, re.I) or (narrow and not whole):
+        if not re.search(site, text, re.I):
             raise ValueError("联网范围不明确，请指定单页或站级模式")
     if args.work and args.responses:
         raise ValueError("采集目录与离线对照请分开复核，避免混入不同批次")
@@ -154,9 +163,13 @@ def usable(page):
 
 def old_observations(page, bots):
     url = page.get("url")
-    obs = page.get("access") or classify(url, page.get("status_code"), page.get("headers"),
-                                         page.get("html"), size=page.get("bytes"),
-                                         observed_at=page.get("observed_at"))
+    obs = page.get("access")
+    if not obs or page.get("headers") or page.get("html"):
+        direct = classify(url, page.get("status_code"), page.get("headers"),
+                          page.get("html"), size=page.get("bytes"),
+                          observed_at=page.get("observed_at"))
+        if not obs or direct["state"] in STOP:
+            obs = direct
     if obs["state"] != "challenge" and (page.get("challenge_detected") or page.get("truncated_body")):
         obs = dict(obs, state="suspected", label="疑似挑战或响应不完整")
     result = [dict(obs, is_target=True)]
@@ -182,7 +195,32 @@ def old_observations(page, bots):
     return result
 
 
-def complete_batch(bots, measured):
+def batch_observations(page, data):
+    """Prefer direct entry evidence over an old ledger with redacted URLs."""
+    saved = data.get("access", {}).get("observations")
+    if not saved:
+        return old_observations(page, data.get("bots", {}))
+    # Old fetch files may have headers but lack a per-response access record.
+    # Do not infer identity from a display path shared by different queries.
+    if not (page.get("headers") or page.get("html") or page.get("challenge_detected")
+            or (page.get("access") or {}).get("state") in STOP):
+        return saved
+    direct = old_observations(page, {})[0]
+    if direct.get("simulated") or direct["state"] not in STOP:
+        return saved
+    matches = [i for i, o in enumerate(saved)
+               if not o.get("simulated") and o.get("is_target") is not False
+               and o.get("url") == direct["url"] and o["state"] == direct["state"]]
+    if len(matches) != 1:
+        return [direct, *saved]
+    index = matches[0]
+    saved = list(saved)
+    row = saved[index]
+    saved[index] = dict(row, is_target=True, headers={**row.get("headers", {}), **direct["headers"]})
+    return saved
+
+
+def complete_batch(bots, measured, robots, page_url):
     from .bots import summarize
     from .crawlers import AI_CRAWLERS
     probes = bots.get("probes") or []
@@ -206,7 +244,32 @@ def complete_batch(bots, measured):
                 or type(p.get("similarity")) not in (int, float) or not 0 < p["similarity"] <= 1
                 or o["state"] not in ("normal", "compared") or o.get("bytes") == 0):
             return False
-    return all(bots.get(k) == v for k, v in summarize(probes).items())
+    # Compare like with like. Collection applies the robots cap after scoring.
+    # A stored flag or an arbitrary lower score alone is never evidence.
+    from .pipeline import _apply_robots_cap
+    from .robots import parse_declarations
+    if robots.get("exists"):
+        if not isinstance(robots.get("ai_crawler_status"), dict):
+            return False
+        content = robots.get("content")
+        if content and (not isinstance(content, str)
+                        or parse_declarations(content)[0] != robots["ai_crawler_status"]):
+            return False
+    expected = _apply_robots_cap(summarize(probes), robots)
+    capped = expected.get("robots_cap_applied", False)
+    if bots.get("robots_cap_applied", False) is not capped:
+        return False
+    if capped:
+        if (not page_url or bots.get("url") != page_url
+                or robots.get("url") != urljoin(page_url, "/robots.txt")
+                or not (robots.get("content") or "").strip()):
+            return False
+    for key in ("overall_score", "class_scores", "verdict"):
+        if bots.get(key) != expected[key]:
+            return False
+    if capped:
+        bots["robots_cap_reason"] = expected["robots_cap_reason"]
+    return True
 
 
 def site_data(data, observations):
@@ -215,7 +278,7 @@ def site_data(data, observations):
     clean = deepcopy(data)
     bots = clean.get("bots") or {}
     measured = [o for o in observations if o.get("simulated") and o["state"] != "redirect"]
-    if not complete_batch(bots, measured):
+    if not complete_batch(bots, measured, clean.get("robots") or {}, clean["fetch"].get("url")):
         clean["bots"] = {"error": "缺少可核实的完整模拟访问对照", "probes": []}
         dims = clean.get("scores", {}).get("dimensions")
         if isinstance(dims, dict):
@@ -361,7 +424,7 @@ def run(args, collect):
         captured, observations = recorded(read(args.responses), root, mode == "page", args.subdomain)
         page = captured.get(root, page)
     if not observations:
-        observations = data.get("access", {}).get("observations") or old_observations(page, data.get("bots", {}))
+        observations = batch_observations(page, data)
     if not page and root:
         page = {"url": root}
     if mode == "page":
@@ -445,7 +508,7 @@ def legacy(work, url, domain):
     page = data.get("fetch") or {}
     if page.get("url") and urlsplit(page["url"]).hostname != urlsplit(url).hostname:
         raise ValueError("渲染地址与采集样本不匹配")
-    observations = data.get("access", {}).get("observations") or old_observations(page, data.get("bots", {}))
+    observations = batch_observations(page, data)
     args = Namespace(url=url, intent="", page_type=None, organization_url="")
     result, report = assemble(args, "standard", page, data, observations, {}, None)
     if report:

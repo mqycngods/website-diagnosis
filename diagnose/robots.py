@@ -68,6 +68,45 @@ def _analyze_sitemap(base_url: str, robots_sitemaps: list, timeout: int = 10) ->
     return result
 
 
+def parse_declarations(content):
+    """Parse stored or fresh declarations without fetching sitemap URLs."""
+    statuses, sitemaps = {}, []
+    agent_rules = {}
+    current = None
+    for line in content.split("\n"):
+        line = line.strip()
+        low = line.lower()
+        if low.startswith("user-agent:"):
+            current = line.split(":", 1)[1].strip()
+            agent_rules.setdefault(current, [])
+        elif low.startswith("disallow:") and current:
+            agent_rules[current].append(("Disallow", line.split(":", 1)[1].strip()))
+        elif low.startswith("allow:") and current:
+            agent_rules[current].append(("Allow", line.split(":", 1)[1].strip()))
+        elif low.startswith("sitemap:"):
+            sm = line.split(":", 1)[1].strip()
+            sitemaps.append(sm if sm.startswith("http") else "http" + sm)
+
+    for crawler in AI_CRAWLERS:
+        if crawler in agent_rules:
+            rules = agent_rules[crawler]
+            if any(d == "Disallow" and p == "/" for d, p in rules):
+                statuses[crawler] = "BLOCKED"
+            elif any(d == "Disallow" and p for d, p in rules):
+                statuses[crawler] = "PARTIALLY_BLOCKED"
+            else:
+                statuses[crawler] = "ALLOWED"
+        elif "*" in agent_rules:
+            wild = agent_rules["*"]
+            if any(d == "Disallow" and p == "/" for d, p in wild):
+                statuses[crawler] = "BLOCKED_BY_WILDCARD"
+            else:
+                statuses[crawler] = "ALLOWED_BY_DEFAULT"
+        else:
+            statuses[crawler] = "NOT_MENTIONED"
+    return statuses, sitemaps
+
+
 def fetch_robots(url: str, timeout: int = 15) -> dict:
     parsed = urlparse(url)
     robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
@@ -86,39 +125,7 @@ def fetch_robots(url: str, timeout: int = 15) -> dict:
         result["exists"] = True
         result["content"] = resp.text
 
-        agent_rules = {}
-        current = None
-        for line in resp.text.split("\n"):
-            line = line.strip()
-            low = line.lower()
-            if low.startswith("user-agent:"):
-                current = line.split(":", 1)[1].strip()
-                agent_rules.setdefault(current, [])
-            elif low.startswith("disallow:") and current:
-                agent_rules[current].append(("Disallow", line.split(":", 1)[1].strip()))
-            elif low.startswith("allow:") and current:
-                agent_rules[current].append(("Allow", line.split(":", 1)[1].strip()))
-            elif low.startswith("sitemap:"):
-                sm = line.split(":", 1)[1].strip()
-                result["sitemaps"].append(sm if sm.startswith("http") else "http" + sm)
-
-        for crawler in AI_CRAWLERS:
-            if crawler in agent_rules:
-                rules = agent_rules[crawler]
-                if any(d == "Disallow" and p == "/" for d, p in rules):
-                    result["ai_crawler_status"][crawler] = "BLOCKED"
-                elif any(d == "Disallow" and p for d, p in rules):
-                    result["ai_crawler_status"][crawler] = "PARTIALLY_BLOCKED"
-                else:
-                    result["ai_crawler_status"][crawler] = "ALLOWED"
-            elif "*" in agent_rules:
-                wild = agent_rules["*"]
-                if any(d == "Disallow" and p == "/" for d, p in wild):
-                    result["ai_crawler_status"][crawler] = "BLOCKED_BY_WILDCARD"
-                else:
-                    result["ai_crawler_status"][crawler] = "ALLOWED_BY_DEFAULT"
-            else:
-                result["ai_crawler_status"][crawler] = "NOT_MENTIONED"
+        result["ai_crawler_status"], result["sitemaps"] = parse_declarations(resp.text)
 
         # sitemap 可达性 + 内容分析
         result["sitemap"] = _analyze_sitemap(url, result["sitemaps"], timeout=timeout)
