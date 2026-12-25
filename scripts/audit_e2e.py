@@ -546,6 +546,42 @@ r = audit("media", "--allow-network", "--url", base, "--cache-dir", out / "media
 assert "Why use a lamp?" in str(r)
 assert all("do-not-export" not in p.read_text() for p in (out / "media").rglob("*.json"))
 assert not attempts
+# Keep the grant and response identical while varying layout, language and punctuation.
+fixtures.clear()
+for i, body in enumerate((
+    "<section><p>Verify you are human.</p><p>The destination opens in another window.</p></section>",
+    "<div><p>当前页面即将更新</p><p>请完成安全验证</p></div>",
+    "<main><h1>Checking your browser</h1><p>A new message will appear here.</p></main>",
+    "<article>Verify <em>you are human</em><br>More information follows on the next screen</article>",
+)):
+    fixtures[base] = (200, f"<html><head><title>Just a moment</title>{js}</head><body>{body}</body></html>", {})
+    for mode in ("page", "standard", "deep"):
+        requests.clear()
+        grants = [] if mode == "page" else ["--probe-bots"]
+        r = audit(f"notice-{i}-{mode}", "--url", base, "--mode", mode, "--allow-network", *grants)
+        assert [url for url, _ in requests] == [base] and r["stopped"] and not r["readable"]
+        assert r["score"] is None and [row["key"] for row in r["checks"]] == ["access"]
+
+for tag in ("aside", "form"):
+    for i, copy in enumerate(("Aim the lamp", "Aim the lamp.", "调节阅读灯角度", "调节阅读灯角度。")):
+        body = f"<article><p>{copy}</p></article><{tag}>Verify you are human</{tag}>"
+        fixtures[base] = (200, f"<html><head><title>Just a moment</title>{js}</head><body>{body}</body></html>", {})
+        requests.clear()
+        r = audit(f"copy-{tag}-{i}", "--url", base, "--mode", "page", "--allow-network")
+        assert len(requests) == 1 and r["readable"] and check(r, "reading")
+
+fixtures[base] = (200, document("A guide to reading lights."), {})
+for i, text in enumerate(("请核对官网给定的这条链接", "官网诊断，单链接", "检查指定的官网网址",
+                          "这一条 URL，请检查官网", "请诊断该篇文章", "官网检查，这张网页")):
+    requests.clear()
+    r = audit(f"link-{i}", "--url", base, "--allow-network", "--request", text)
+    assert r["mode"] == "page" and [url for url, _ in requests] == [base]
+requests.clear()
+for i, (text, flags) in enumerate((("官网", []), ("官网诊断，某些栏目", []), ("官网检查指定的这些链接", []),
+                                   ("深度检查官网部分目录", []), ("官网诊断，单链接", ["--probe-bots"]),
+                                   ("指定官网网址", ["--mode", "standard"]))):
+    audit(f"unresolved-{i}", "--url", base, "--allow-network", "--request", text, *flags, reject=True)
+assert not requests and not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

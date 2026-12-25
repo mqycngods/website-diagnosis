@@ -5,7 +5,7 @@ import re
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import unquote, urlsplit
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 LABELS = {"challenge": "明确挑战", "suspected": "疑似挑战", "limited": "限流",
           "denied": "普通拒绝", "normal": "正常正文", "unknown": "未测或无法核实",
@@ -89,11 +89,70 @@ _ACCESS_COPY = re.compile(
     r"|(?:选择|点击|按住|拖动|完成|填写|输入).*(?:图片|按钮|确认|继续|邮箱|账号|帐号|滑块)", re.I)
 
 
-def _independent_sentence(sentence, instructions):
-    if instructions.search(sentence) or _ACCESS_COPY.search(sentence):
+def _separate_controls(body, instructions, *, restricted):
+    """Remove bounded UI regions and remember whether they contain an access step."""
+    if not body:
         return False
-    return (len(re.findall(r"[^\W\d_]+", sentence)) >= 4
-            or len(re.findall(r"[\u3400-\u9fff]", sentence)) >= 6)
+    # Local controls have a boundary. A prompt in the ordinary document flow
+    # does not: the following paragraph may describe any step of the same gate.
+    local = False
+    for region in body.select("form, aside, [role=dialog], [role=complementary], "
+                              "[id*=challenge i], [class*=challenge i], [id*=captcha i], "
+                              "[class*=captcha i], .cf-turnstile"):
+        if region.parent is None:
+            continue
+        if (region.select_one('input[type="password"]')
+                or instructions.search(region.get_text(" ", strip=True))):
+            local = True
+            if restricted:
+                # With a gate title or login, plain notes following the control
+                # belong to its flow until a separate content region starts.
+                for sibling in list(region.next_siblings):
+                    if sibling.name and (sibling.name in {"article", "main", "h1", "h2"}
+                                         or sibling.select_one("p,article,main,section,li,[role=main]")):
+                        break
+                    sibling.extract()
+        region.decompose()
+    return local
+
+
+def _copy_blocks(body):
+    """Keep inline spans together, but never join adjacent paragraphs."""
+    containers = {"p", "div", "section", "article", "main", "li", "blockquote", "td", "dd", "dt", "pre"}
+    parts = []
+    parent = None
+    for node in body.descendants:
+        if node.name == "br":
+            if parts:
+                yield " ".join(parts)
+                parts.clear()
+        elif type(node) is NavigableString and node.strip():  # exclude comments
+            block = node.find_parent(containers)
+            if parts and block is not parent:
+                yield " ".join(parts)
+                parts.clear()
+            parent = block
+            parts.append(" ".join(node.split()))
+    if parts:
+        yield " ".join(parts)
+
+
+def _independent_copy(body, instructions, *, gate, local, login):
+    # A page-level prompt with no isolated control makes adjacent explanations
+    # ambiguous, regardless of their wording, length or punctuation.
+    if not body or (gate and not local):
+        return False
+    for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
+        tag.decompose()
+    found = False
+    for block in _copy_blocks(body):
+        access_copy = _ACCESS_COPY.search(block)
+        if instructions.search(block) or (login and access_copy):
+            return False
+        if not access_copy and (len(re.findall(r"[^\W\d_]+", block)) >= 3
+                                or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
+            found = True
+    return found
 
 
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
@@ -116,35 +175,27 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     destinations = [restricted_path(re.split(r";\s*(?:url\s*=\s*)?", value, maxsplit=1,
                                               flags=re.I)[-1].strip(" '\"")) for value in refresh]
     points_to_check = next((path for path in destinations if path and path != "login"), None)
-    login = bool(doc.select_one('input[type="password"]'))
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
     for tag in doc.select("script,style,template,noscript,[hidden],[aria-hidden=true]"):
         tag.decompose()
+    login = bool(doc.select_one('input[type="password"]'))
     visible = doc.body.get_text(" ", strip=True) if doc.body else ""
     # An embedded verification widget may precede or follow a perfectly readable article.
     # Markers within it are not evidence of a page-level interstitial.
-    for widget in doc.select("form, nav, footer, [role=navigation], .g-recaptcha, .h-captcha, .cf-turnstile"):
+    for widget in doc.select("nav, footer, [role=navigation]"):
         widget.decompose()
-    independent = doc.body.get_text(" ", strip=True) if doc.body else ""
     instructions = re.compile(
         r"checking your browser|just a moment|(?:please\s+)?verify (?:that )?you are (?:a )?human"
         r"(?:\s+(?:to (?:continue|proceed)|before (?:continuing|proceeding)))?"
         r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
         r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
-    hint = instructions.search(title + " " + (independent or visible))
-    # Count independent copy outside the verification region. Banners and forms
-    # can sit beside a genuine article; a heading alone cannot establish that.
-    for tag in doc.select("h1,h2,h3,h4,h5,h6,button,label,[role=dialog],"
-                          "[id*=challenge i],[class*=challenge i],[id*=captcha i],[class*=captcha i]"):
-        tag.decompose()
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
+    local = _separate_controls(doc.body, instructions, restricted=login or bool(instructions.search(title)))
+    remaining = doc.body.get_text(" ", strip=True) if doc.body else ""
+    hint = instructions.search(title + " " + (remaining or visible))
     substantive = False
-    if doc.body and (hint or script or login):
-        # Evaluate the same visible sentences for every wrapper. A task prompt
-        # and its instructions can occupy separate elements or a single line.
-        copy = doc.body.get_text(" ", strip=True)
-        substantive = any(_independent_sentence(s, instructions)
-                          for s in re.split(r"(?<=[.!?。！？])\s*", copy))
+    if hint or script or login:
+        substantive = _independent_copy(doc.body, instructions, gate=bool(hint), local=local, login=login)
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":

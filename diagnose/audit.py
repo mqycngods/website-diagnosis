@@ -50,20 +50,39 @@ def load(work, single=False):
             if (not single or name in {"fetch", "access", "bots"}) and (work / (name + ".json")).is_file()}
 
 
+# A site word can qualify a single link. It cannot by itself grant a crawl.
+_PAGE_OBJECT = re.compile(
+    r"首页|主页|单篇|单页|(?:single|this|given|specified)\s+(?:page|link|url)\b|home\s?page|"
+    r"(?:这|该|本|此|那|当前|指定|给出|给定|提供|单|一|1)的?(?:一|1)?"
+    r"(?:个|篇|张|条|则|份|项)?的?(?:官网|网站)?(?:产品|商品|文章|新闻|博客|服务|分类|详情|落地|网)*"
+    r"(?:页面?|文章|链接|网址|地址|URL)", re.I)
+_SITE = r"(?:官网|网站|站点|全站|整站)"
+_ACTION = r"(?:诊断|检查|检测|分析|核对|查看|查)"
+_LEVEL = r"(?:标准|深度)"
+_SITE_REQUEST = re.compile(
+    r"请?(?:只|仅|仅限|限于)?对?(?:做|进行)?(?:"
+    rf"{_SITE}(?:做|进行)?{_LEVEL}?{_ACTION}|{_LEVEL}?{_ACTION}{_SITE}|"
+    rf"{_LEVEL}{_SITE}?{_ACTION}?|{_SITE}{_LEVEL}|全站|整站|深查{_SITE}?|"
+    r"(?:standard |deep )?(?:website|site) audit|(?:standard|deep)(?: audit)?)", re.I)
+
+
+def _site_authorized(clauses):
+    """All affirmative clauses must be understood before broadening network scope."""
+    requested = False
+    for clause in clauses:
+        if re.search(r"[\u3400-\u9fff]", clause):
+            clause = re.sub(r"\s+", "", clause)
+        if _SITE_REQUEST.fullmatch(clause):
+            requested = True
+        elif clause and not re.fullmatch(r"(?:允许|可|可以)(?:使用)?(?:模拟UA|爬虫探针)", clause, re.I):
+            return False
+    return requested
+
+
 def mode_for(args):
     text = args.request.strip()
     negative = r"(?:不要|不用|无需|不必|禁止|别|不|勿|严禁|no\b|without\b|do not\b|don't\b)"
     deep = r"(?:深度|深查|deep\b)"
-    narrow = r"(?:只|仅|限|范围|only)"
-    # Resolve a singular object before considering generic site or mode words.
-    single = (r"单页|单篇|首页|主页|single page|home\s?page|"
-              r"(?:这|该|本|此|当前|指定|给出)(?:一|1)?(?:个|篇|张)?的?"
-              r"(?:产品|商品|文章|新闻|博客|服务|分类|详情|落地|网)*(?:页|文章|链接|网址|URL)|"
-              r"(?:一个|一篇|一张)(?:网页|页面|文章|链接)|"
-              + narrow + r"[^，,。；;]*(?:页|URL|链接|网址|文章)")
-    whole = (r"(?:只|仅|仅限|限于|only)\s*(?:做|查|检查|诊断)?"
-             r"(?:标准|深度|整站|全站|官网|站点)+(?:检查|诊断)?")
-    site = r"(?:官网|整站|全站|站点|标准|website|site audit)"
     denied = []
     positive = []
     for clause in re.split(r"[，,。；;！!\n]", text):
@@ -71,7 +90,7 @@ def mode_for(args):
         if match:
             denied.append(clause[match.start():])
             clause = clause[:match.start()]
-        positive.append(clause)
+        positive.append(clause.strip())
     text = "，".join(positive)
     if args.allow_network:
         limits = (
@@ -88,14 +107,13 @@ def mode_for(args):
                 raise ValueError("请求限制或未明确授权采集范围")
         if re.search(r"离线|offline", args.request, re.I):
             raise ValueError("请求限制联网，未开始采集")
-    if args.html or re.search(single, text, re.I):
+    compact = re.sub(r"\s+", "", text)
+    if args.html or _PAGE_OBJECT.search(compact) or _PAGE_OBJECT.search(text):
         mode = "page"
-    elif args.allow_network and any(
-            re.search(narrow, clause, re.I) and not re.fullmatch(whole, clause.strip(), re.I)
-            for clause in positive):
-        raise ValueError("未能确定限定的检查对象，未开始采集")
+    elif args.allow_network and args.request and not _site_authorized(positive):
+        raise ValueError("联网范围不明确，请指定单页或站级模式")
     elif re.search(deep, text, re.I):
-        if re.search(r"标准|(?:仅|只).{0,4}(?:官网|站点|整站)", text):
+        if re.search(r"标准|standard\b|(?:仅|只)(?:做|查|检查|诊断)?(?:官网|站点|整站)", text, re.I):
             raise ValueError("标准和深度范围冲突")
         mode = "deep"
     else:
@@ -109,9 +127,6 @@ def mode_for(args):
         raise ValueError("离线输入不能与联网采集混用")
     if args.probe_bots and (not args.allow_network or mode == "page"):
         raise ValueError("模拟 UA 需要单独授权站级采集")
-    if args.allow_network and args.request and mode == "standard":
-        if not re.search(site, text, re.I):
-            raise ValueError("联网范围不明确，请指定单页或站级模式")
     if args.work and args.responses:
         raise ValueError("采集目录与离线对照请分开复核，避免混入不同批次")
     if args.html and (args.work or args.responses):
