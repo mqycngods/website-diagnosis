@@ -793,6 +793,28 @@ for tag in ("aside", "form"):
         assert [(b["content"], b["word_count"]) for b in blocks] == [(passage, 24)]
         assert check(result, "intent")["value"]["可见正文节选"].replace("\n", " ") == passage
 assert not attempts
+
+# An invisible control is never copy. A verification form corroborates a
+# visible setup note only when there is no independent passage.
+for i, (tag, text, expected) in enumerate((
+    ("form", "This may take a few seconds.", None),
+    ("form", "Please enable cookies to continue.", None),
+    ("form", "Wait ten seconds before stirring the batter.", "Wait ten seconds before stirring the batter."),
+    ("form", "This may take a few seconds. Tilt the lamp.", "Tilt the lamp."),
+    ("p", "This may take a few seconds.", "This may take a few seconds."),
+)):
+    control = f'<{tag} style="opacity:0!important">Ver<b>ify</b> you are human</{tag}>'
+    fixtures[base] = (200, "<html><head><title>Guide</title></head><body><main>"
+                      f"{control}<p>{text}</p></main></body></html>", {})
+    requests.clear()
+    result = audit(f"transparent-{i}", "--url", base, "--allow-network", "--probe-bots")
+    assert result["observations"][0]["visible_chars"] == len(text)
+    if expected:
+        assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == expected
+    else:
+        assert result["stopped"] and result["score"] is None and len(requests) == 1
+        assert [entry["key"] for entry in result["checks"]] == ["access"]
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

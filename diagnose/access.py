@@ -205,7 +205,7 @@ def _declarations(style):
     yield "".join(parts)
 
 
-def _style_hidden(style):
+def _style_hiding_property(style):
     """Resolve supported display, visibility and opacity values independently."""
     rules = {}
     for declaration in _declarations(style):
@@ -229,24 +229,27 @@ def _style_hidden(style):
             continue
         if bang or name not in rules or not rules[name][0]:
             rules[name] = (bool(bang), hidden)
-    return any(hidden for _, hidden in rules.values())
+    # A transparent element can still identify a form, but a non-rendered
+    # subtree cannot. Prefer the stronger reason if both are present.
+    return next((key for key in ("display", "visibility", "opacity")
+                 if key in rules and rules[key][1]), None)
 
 
-def _hidden(tag):
+def _hidden_reason(tag):
     # aria-hidden affects the accessibility tree, not visual presentation.
-    return (tag.name in {"script", "style", "noscript", "template"}
-            or tag.has_attr("hidden")
-            or (tag.has_attr("style") and _style_hidden(tag["style"])))
+    if tag.name in {"script", "style", "noscript", "template"} or tag.has_attr("hidden"):
+        return "hidden"
+    return _style_hiding_property(tag["style"]) if tag.has_attr("style") else None
 
 
 def remove_hidden(root):
     """Prune hidden subtrees on a private DOM before extracting visible text."""
-    for tag in root.find_all(_hidden):
+    for tag in root.find_all(_hidden_reason):
         if tag.parent is not None:
             tag.decompose()
 
 
-def _copy_blocks(root, skip_blocks=()):
+def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
     """Join source text first. Only block boundaries interrupt an inline run."""
     parts = []
     stack = [None, root] if root else []
@@ -256,7 +259,10 @@ def _copy_blocks(root, skip_blocks=()):
             parts.append(node)
             continue
         if node is not None:
-            if not isinstance(node, Tag) or _hidden(node):
+            if not isinstance(node, Tag):
+                continue
+            reason = _hidden_reason(node)
+            if reason and not (include_transparent and reason == "opacity"):
                 continue
             # A nested citation block is measured separately. Keep its boundary.
             if node is root or node.name not in skip_blocks:
@@ -299,14 +305,41 @@ def _content_blocks(body, *, local, gate, login):
             yield block
 
 
+def _transparent_verification(body):
+    """Read only a form signal. Never return invisible copy as evidence text."""
+    for form in body.find_all("form"):
+        reasons = {_hidden_reason(node) for node in (form, *form.parents)}
+        if reasons - {None} == {"opacity"}:
+            label = " ".join(_copy_blocks(form, include_transparent=True))
+            if _INSTRUCTIONS.search(label):
+                return True
+    return False
+
+
+def _prepare_body(root):
+    """Retain a non-text signal before pruning the document or body copy."""
+    transparent = bool(root and _transparent_verification(root))
+    if root:
+        remove_hidden(root)
+    body = root.body if isinstance(root, BeautifulSoup) else root
+    if not body:
+        return "", False, False, False
+    login = bool(body.select_one('input[type="password"]'))
+    visible = visible_text(body)
+    local = _separate_controls(body)
+    # A transparent form alone is insufficient. Require a separate visible
+    # instruction, then let the usual content check look for independent copy.
+    setup = transparent and any(
+        _WAIT_NOTE.fullmatch(s.strip()) or _FLOW_NOTE.search(s)
+        for block in _copy_blocks(body) for s in _sentences(block))
+    return visible, login, local, setup
+
+
 def visible_excerpt(body, title):
     """Filter controls only on a private copy of the body."""
-    if body:
-        remove_hidden(body)
-    login = bool(body and body.select_one('input[type="password"]'))
-    local = _separate_controls(body)
+    _, login, local, setup = _prepare_body(body)
     gate = bool(_INSTRUCTIONS.search(title) or _INSTRUCTIONS.search(visible_text(body)))
-    return "\n".join(_content_blocks(body, local=local, gate=gate, login=login))[:1200]
+    return "\n".join(_content_blocks(body, local=local or setup, gate=gate, login=login))[:1200]
 
 
 def _independent_copy(body, *, gate, local, login):
@@ -334,20 +367,17 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
                                               flags=re.I)[-1].strip(" '\"")) for value in refresh]
     points_to_check = next((path for path in destinations if path and path != "login"), None)
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
-    remove_hidden(doc)
-    login = bool(doc.select_one('input[type="password"]'))
-    visible = visible_text(doc.body)
+    visible, login, local, setup = _prepare_body(doc)
     # An embedded verification widget may precede or follow a perfectly readable article.
     # Markers within it are not evidence of a page-level interstitial.
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
-    local = _separate_controls(doc.body)
     remaining = visible_text(doc.body)
     gate = _INSTRUCTIONS.search(title + " " + remaining)
     # Keep the control signal even when a separate setup note remains visible.
     hint = gate or (local and _INSTRUCTIONS.search(visible))
     substantive = False
-    if hint or script or login:
-        substantive = _independent_copy(doc.body, gate=bool(gate), local=local, login=login)
+    if hint or script or login or setup:
+        substantive = _independent_copy(doc.body, gate=bool(gate), local=local or setup, login=login)
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":
@@ -357,6 +387,8 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         flags.append("meta refresh → 验证路径 " + points_to_check)
     if hint and (gate or not substantive):
         flags.append(hint.group())
+    if setup and not substantive:
+        flags.append("透明验证表单与可见操作提示")
     if script:
         flags.append("挑战脚本标记")
     if (safe.get("sg-captcha") or safe.get("cf-mitigated") or points_to_check
@@ -367,7 +399,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     elif location == "login" or "login" in destinations or (login and not substantive):
         flags.append("登录限制")
         state = "denied"
-    elif not substantive and (hint or script):
+    elif not substantive and (hint or script or setup):
         state = "suspected"
     elif status in (401, 402, 403, 406, 451):
         state = "denied"
