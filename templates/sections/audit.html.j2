@@ -24,7 +24,8 @@
 <header>
 <small>{{ audit.label }}技术诊断 · {{ audit.observations|length }} 条响应记录</small>
 <h2>{{ audit.url or '本地 HTML · 未指定网址' }}</h2>
-{% if not audit.readable %}整页正文无法核实，未评分。
+{% if not audit.readable and audit.readable_pages %}入口页未评分，已单独检查 {{ audit.readable_pages }} 个可读样本。
+{% elif not audit.readable %}整页正文无法核实，未评分。
 {% elif audit.score is none %}仅列样本证据，未计算站点评分。
 {% else %}站点评分 {{ audit.score }} / 100，补充检查不计分。
 {% endif %}
@@ -43,7 +44,7 @@
 <strong>{{ '模拟 · ' if item.simulated else '' }}{{ item.ua }} · {{ item.label }}</strong>
 <span>HTTP {{ item.status or '未测' }} · {{ item.bytes if item.bytes is not none else '未知' }} 字节</span>
 <span>可见字符 {{ item.visible_chars if item.visible_chars is not none else '未知' }}</span>
-<div class="detail">{{ item.url or '未指定网址' }} · {{ item.observed_at or '时间未记录' }}
+<div class="detail">{% if item.sample %}样本 {{ item.sample }} · {% endif %}{{ item.url or '未指定网址' }}{% if item.is_target is defined %} · {{ '指定地址' if item.is_target else '其他样本' }}{% endif %} · {{ item.observed_at or '时间未记录' }}
 {% for name,value in item.headers.items() %} · {{ name }} = {{ value }}{% endfor %}
 {% for feature in item.features %} · {{ feature }}{% endfor %}</div>
 </div>
@@ -54,7 +55,7 @@
 {% for row in audit.checks if row.key != 'access' %}
 <article>
 <span class="badge">{{ row.state }}</span><h3>{{ row.title }}</h3>
-<p class="note">{{ row.url or '本地样本' }} · {{ row.key }}</p>
+<p class="note">{% if row.sample %}样本 {{ row.sample }} · {% endif %}{{ row.url or '本地样本' }} · {{ row.key }}</p>
 <details {% if row.state in ['待核','解析失败','不可达'] or row.key=='intent' %}open{% endif %}>
 <summary>原始值与复核方法</summary>
 <pre>{{ row.value|tojson(indent=2) }}</pre>

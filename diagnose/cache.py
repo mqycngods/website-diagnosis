@@ -89,6 +89,12 @@ class FileCache:
 
     def set(self, url: str, ua: str, resp: CachedResponse):
         self._mem.set(url, ua, resp)
+        # Persist only responses that can be replayed unchanged without writing
+        # URL parameters to disk. Query-bearing responses remain in memory.
+        from .access import public_data
+        if ("?" in url or "?" in resp.url or any("?" in str(v) for v in resp.headers.values())
+                or public_data(resp.text) != resp.text):
+            return
         try:
             (self.dir / f"{cache_key(url, ua)}.json").write_text(
                 json.dumps(resp.to_dict(), ensure_ascii=False), encoding="utf-8")

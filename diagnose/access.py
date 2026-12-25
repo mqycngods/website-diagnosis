@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from email.utils import format_datetime, parsedate_to_datetime
+from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -10,6 +11,33 @@ LABELS = {"challenge": "明确挑战", "suspected": "疑似挑战", "limited": "
           "denied": "普通拒绝", "normal": "正常正文", "unknown": "未测或无法核实",
           "redirect": "普通跳转", "error": "HTTP 异常"}
 STOP = {"challenge", "suspected", "limited", "denied"}
+
+
+def restricted_path(url):
+    """Treat direct links, redirects and refresh destinations identically."""
+    try:
+        path = urlsplit(url or "").path
+    except ValueError:
+        return None
+    path = re.sub(r"/+", "/", unquote(path).replace("\\", "/")).lower()
+    for prefix in ("/.well-known/sgcaptcha", "/cdn-cgi/challenge-platform"):
+        if re.search(re.escape(prefix) + r"(?:/|;|$)", path):
+            return prefix + "/"
+    if re.search(r"(?:^|/)(?:log[-_]?in|sign[-_]?in|wp-login|auth|oauth2?|sso)(?:[.;/]|$)", path):
+        return "login"
+    return None
+
+
+def retry_after(value):
+    if re.fullmatch(r"[0-9]+", value):
+        return value
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return format_datetime(date, usegmt=True)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
 
 
 def public_url(url):
@@ -22,14 +50,26 @@ def public_url(url):
     return ""
 
 
+def public_data(value):
+    """Remove URL parameters from nested display fields after matching samples."""
+    if isinstance(value, dict):
+        return {key: public_data(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [public_data(item) for item in value]
+    if isinstance(value, str) and "?" in value:
+        return re.sub(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r"\1", value, flags=re.I)
+    return value
+
+
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
              size=None, simulated=False):
     """Header allowlist. Status/length/CDN or an embedded widget alone cannot prove a challenge."""
     headers = {k.lower(): str(v).strip().lower() for k, v in (headers or {}).items()}
     safe = {k: "challenge" for k in ("sg-captcha", "cf-mitigated")
             if headers.get(k) == "challenge"}
-    if headers.get("retry-after", "").isdigit():
-        safe["retry-after"] = headers["retry-after"]
+    retry = retry_after(headers.get("retry-after", ""))
+    if retry:
+        safe["retry-after"] = retry
     html = text or ""
     doc = BeautifulSoup(html, "lxml")
     # Keep style-hidden challenge text out of both the visible count and the excerpt.
@@ -38,40 +78,41 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
             tag.decompose()
     refresh = [m.get("content", "") for m in doc.find_all("meta")
                if m.get("http-equiv", "").lower() == "refresh"]
-    points_to_check = any(re.search(r"/(?:\.well-known/sgcaptcha|cdn-cgi/challenge-platform)/",
-                                    value, re.I) for value in refresh)
+    destinations = [restricted_path(re.split(r";\s*(?:url\s*=\s*)?", value, maxsplit=1,
+                                              flags=re.I)[-1].strip(" '\"")) for value in refresh]
+    points_to_check = next((path for path in destinations if path and path != "login"), None)
+    login = bool(doc.select_one('input[type="password"]'))
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
     for tag in doc.select("script,style,template,noscript,[hidden],[aria-hidden=true]"):
         tag.decompose()
     visible = doc.body.get_text(" ", strip=True) if doc.body else ""
     # An embedded verification widget may precede or follow a perfectly readable article.
     # Markers within it are not evidence of a page-level interstitial.
-    for form in doc.select("form"):
-        form.decompose()
+    for widget in doc.select("form, nav, footer, [role=navigation], .g-recaptcha, .h-captcha, .cf-turnstile"):
+        widget.decompose()
     independent = doc.body.get_text(" ", strip=True) if doc.body else ""
     instructions = re.compile(
-        r"checking your browser|just a moment|verify (?:you are|that you are) human"
+        r"checking your browser|just a moment|(?:please\s+)?verify (?:that )?you are (?:a )?human"
+        r"(?:\s+(?:to (?:continue|proceed)|before (?:continuing|proceeding)))?"
         r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
         r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
-    hint = instructions.search(title + " " + (independent or visible)[:240])
-    # Text survives independently of the element used to wrap a verification prompt.
-    remaining = instructions.sub("", independent)
-    substantive = bool(re.search(r"\w", remaining)) and (
-        len(remaining) >= 120 or any(
-            re.search(r"\w", instructions.sub("", tag.get_text(" ", strip=True)))
-            for tag in doc.select("p,article,main")))
+    hint = instructions.search(title + " " + (independent or visible))
+    # Require independent text, not punctuation, a button or the rest of a prompt.
+    # A paragraph and a generic container with the same text must agree.
+    sentences = re.split(r"(?<=[.!?。！？])\s*", independent)
+    remaining = " ".join(s for s in sentences if not instructions.search(s))
+    remaining = re.sub(r"\b(?:continue|verify|retry|submit|proceed|please|waiting|captcha)\b",
+                       "", remaining, flags=re.I)
+    substantive = (len(re.findall(r"[^\W\d_]+", remaining)) >= 4
+                   or len(re.findall(r"[\u3400-\u9fff]", remaining)) >= 6)
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
     flags = []
-    try:
-        location = urlsplit(headers.get("location", "")).path
-    except ValueError:
-        location = ""
-    if location.startswith(("/.well-known/sgcaptcha/", "/cdn-cgi/challenge-platform/")):
+    location = restricted_path(headers.get("location"))
+    if location and location != "login":
         flags.append("Location 指向验证路径")
-        safe["location"] = "/.well-known/sgcaptcha/" if "sgcaptcha" in location else "/cdn-cgi/challenge-platform/"
+        safe["location"] = location
     if points_to_check:
-        flags.append("meta refresh → 验证路径 " + ("/.well-known/sgcaptcha/"
-                     if any("sgcaptcha" in s.lower() for s in refresh) else "/cdn-cgi/challenge-platform/"))
+        flags.append("meta refresh → 验证路径 " + points_to_check)
     if hint:
         flags.append(hint.group())
     if script:
@@ -81,7 +122,10 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         state = "challenge"
     elif status == 429 or (status == 503 and "retry-after" in safe):
         state = "limited"
-    elif not substantive and (hint or (script and not independent)) and len(independent) < 400:
+    elif location == "login" or "login" in destinations or (login and not substantive):
+        flags.append("登录限制")
+        state = "denied"
+    elif not substantive and (hint or (script and not independent)):
         state = "suspected"
     elif status in (401, 402, 403, 406, 451):
         state = "denied"

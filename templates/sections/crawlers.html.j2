@@ -1,12 +1,12 @@
 {% import "sections/_macros.html.j2" as m %}
 <section class="section" id="crawler-access">
-  {% set bots = report.bots %}
+  {% set bots = {} if report.bots.error or report.bots.verdict == "INCONCLUSIVE" else report.bots %}
   {{ m.sub_head("AI 爬虫可达性", "对照模拟 UA 的响应与 robots.txt 声明。平台爬虫的实际访问需查站方日志。",
       bots.verdict_zh or bots.verdict or "未测量",
       "good" if bots.verdict in ("OPEN","HEALTHY_PUBLISHER") else "warn" if bots.verdict == "PARTIALLY_BLOCKED" else "bad" if bots.verdict else "none") }}
 
   {% if not bots.probes %}
-    {{ m.not_measured("爬虫可达性", "python report.py collect <url>（bots）") }}
+    <div class="chart-fallback"><b>未测量 · 爬虫可达性</b> 缺少完整模拟对照，未计分。请先核对访问记录及授权范围。</div>
   {% else %}
   {% set n_blocked = bots.probes | selectattr("blocked") | list | length %}
   {% set n_payment = bots.probes | selectattr("payment_required") | list | length %}

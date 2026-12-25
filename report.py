@@ -18,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from diagnose.access import public_data, public_url
+from diagnose.scope import active_scope
 from diagnose import bots as bots_mod
 from diagnose import citability as cit_mod
 from diagnose import fetch as fetch_mod
@@ -27,8 +29,13 @@ from diagnose import schema_check as schema_mod
 
 def _write(out_dir: Path, name: str, data: dict):
     out_dir.mkdir(parents=True, exist_ok=True)
+    scope = active_scope.get()
+    if scope is not None:
+        # Keep exact identities only for this run. Deep checks must never request
+        # a redacted version of a link found during collection.
+        scope.outputs[Path(name).stem] = data
     (out_dir / name).write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        json.dumps(public_data(data), ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     print(f"  ✓ {name}")
 
 
@@ -117,12 +124,12 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None, *, probe=True, 
     from diagnose.cache import FileCache
     with Scope(url, FileCache(cache_dir) if cache_dir else None).activate() as scope:
         _collect(url, out_dir, probe, brand_lookup)
-        _write(out_dir, "access.json", {"observations": list(scope.observations.values())})
+        scope.persist(out_dir)
         return scope
 
 
 def _collect(url, out_dir, probe, brand_lookup):
-    print(f"[collect] {url} -> {out_dir}")
+    print(f"[collect] {public_url(url)} -> {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. fetch（后续 schema 复用其 structured_data）
@@ -205,7 +212,6 @@ def _collect(url, out_dir, probe, brand_lookup):
         from diagnose import brand as brand_mod
         if not brand_lookup:
             raise ValueError("未授权站外查询")
-        from diagnose.scope import active_scope
         active_scope.get().brand_lookup = True
         try:
             brand = brand_mod.scan_brand(url=url)
@@ -293,9 +299,10 @@ def cmd_fetch_sampled(work_dir: Path):
     from diagnose.audit import old_observations, read
     access_file = work_dir / "access.json"
     bots_file = work_dir / "bots.json"
-    observations = (read(access_file)["observations"] if access_file.exists() else
-                    old_observations(page, read(bots_file) if bots_file.exists() else {}))
-    if any(o.get("state") in STOP for o in observations):
+    previous_access = (read(access_file) if access_file.exists() else
+                       {"observations": old_observations(page, read(bots_file) if bots_file.exists() else {})})
+    if previous_access.get("stopped") or any(
+            o.get("state") in STOP or o.get("status") == 503 for o in previous_access["observations"]):
         raise ValueError("已有访问受限记录，停止补抓")
     previous = work_dir / "articles.json"
     samples = read(previous) if previous.exists() else {}
@@ -303,8 +310,7 @@ def cmd_fetch_sampled(work_dir: Path):
                 if p.get("url") and not p.get("error")}
     with Scope(page.get("url", "")).activate() as scope:
         _fetch_urls_into(articles, article_urls, product_urls, existing)
-        observations.extend(scope.observations.values())
-        _write(work_dir, "access.json", {"observations": observations})
+        scope.persist(work_dir, previous_access)
     _write(work_dir, "articles.json", articles)
 
     try:

@@ -116,11 +116,16 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
     scope = active_scope.get()
     # 串行重放：并发会触发 WAF 的速率限制，把限流误判成针对性封禁
     for name, meta in AI_CRAWLERS.items():
-        result["probes"].append(_probe_one(name, meta))
-        if scope and (scope.stopped or result["probes"][-1]["block_reason"] == "未测量"):
+        if scope and scope.stopped:
+            result["error"] = "访问受限，未完成模拟探测"
+            result["verdict"] = "INCONCLUSIVE"
+            return result
+        probe = _probe_one(name, meta)
+        if scope and (scope.stopped or probe["block_reason"] == "未测量"):
             result["error"] = "访问受限或响应异常，模拟探测未完成"
             result["verdict"] = "INCONCLUSIVE"
             return result
+        result["probes"].append(probe)
         if delay > 0:
             time.sleep(delay)
 

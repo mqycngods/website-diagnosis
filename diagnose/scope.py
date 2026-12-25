@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import json
 import re
 import socket
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from requests.structures import CaseInsensitiveDict
 
-from .access import classify, public_url, STOP
+from .access import classify, public_url, restricted_path, STOP
 from .cache import CachedResponse, MemoryCache
 
 active_scope = ContextVar("audit_scope", default=None)
@@ -89,8 +90,22 @@ class Scope:
         self.paths = {}
         self.last_response = {}
         self.observations = {}
+        self.outputs = {}
         self.requests = 0
         self.brand_lookup = False
+
+    def persist(self, work, previous=None, checks=()):
+        """Keep the last stage and stop decision with the batch, including supplemental fetches."""
+        previous = previous or {}
+        ledger = dict(previous, stopped=bool(self.stopped or previous.get("stopped")),
+                      observations=[*previous.get("observations", []), *self.observations.values()])
+        if checks:
+            ledger["supplemental"] = [row for row in checks if row["key"] in
+                                      ("privacy", "terms", "subdomain") and row["state"] != "未测"]
+        path = work / "access.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
 
     @contextmanager
     def activate(self):
@@ -102,6 +117,9 @@ class Scope:
 
     def check(self, url):
         p = target(url)
+        if restricted_path(url):
+            self.stopped.add(self.root.hostname)
+            raise ValueError("禁止访问验证或登录目标")
         if self.brand_lookup and not self.stopped and p.scheme == "https" and p.path == "/w/api.php" \
                 and p.hostname in ("www.wikidata.org", "en.wikipedia.org"):
             return
@@ -138,6 +156,7 @@ class Scope:
                                    ua=bot or "浏览器 UA", simulated=bool(bot),
                                    size=getattr(response, "byte_count", None),
                                    observed_at=getattr(response, "observed_at", None))
+            observation["is_target"] = current == self.root.geturl()
             self.observations[current, ua] = observation
             self.last_response[url, ua] = observation
             response.access = observation

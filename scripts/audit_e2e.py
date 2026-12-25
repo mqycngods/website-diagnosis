@@ -61,7 +61,7 @@ def audit(name, *params, reject=False):
         return
     result = load(dest / "audit.json")
     rows = result["checks"]
-    assert len({(r["url"], r["key"]) for r in rows}) == len(rows)
+    assert len({(r["url"], r.get("sample"), r["key"]) for r in rows}) == len(rows)
     assert all(r["action"] and r["verify"] for r in rows)
     html = (dest / "report.html").read_text(encoding="utf-8")
     assert "访问与正文可读性" in html and "do-not-export" not in html
@@ -325,6 +325,105 @@ import render.html as renderer
 renderer.TEMPLATES = out / "absent-templates"
 assert audit("inline-standard", "--work", work) == standard
 assert audit("inline-challenge", "--responses", denied_file, "--url", base) == load(out / "challenge-standard/audit.json")
+assert not attempts
+# Keep the original replay and exercise scope boundaries with the inline templates too.
+scope._request = mock
+for suffix in (" to continue.", " to proceed.", " before continuing."):
+    prompt = document("<p>Verify you are human" + suffix + "</p>", js)
+    prompt = prompt.replace("Reading lamps", "Just a moment")
+    fixtures[base] = (200, prompt, {})
+    requests.clear()
+    r = audit("gate-" + str(len(runs)), "--allow-network", "--url", base, "--probe-bots")
+    assert len(requests) == 1 and not r["readable"] and r["score"] is None
+    assert [row["key"] for row in r["checks"]] == ["access"]
+for tag in ("div", "p"):
+    article_text = "Place the reading lamp to your left to avoid glare."
+    markup = f"<html><head><title>Just a moment with lamps</title>{js}</head>" \
+             f"<body><{tag}>{article_text}</{tag}>{widget}</body></html>"
+    assert audit("marker-" + tag, "--html", save(tag + ".html", markup))["readable"]
+
+for i, where in enumerate(("/.well-known/sgcaptcha", "/.well-known/sgcaptcha/", "/.well-known/sgcaptcha/start",
+                           "/cdn-cgi/challenge-platform", "/account/login", "/%73ign-in/", "/wp-login.php")):
+    requests.clear()
+    fixtures[base] = (302, "", {"Location": where})
+    r = audit("restricted-" + str(i), "--allow-network", "--url", base)
+    assert not r["readable"] and len(requests) == 1
+    requests.clear()
+    r = audit("direct-" + str(i), "--allow-network", "--mode", "page", "--url", base + where[1:])
+    assert not r["readable"] and not requests
+fixtures[base] = (200, home, {})
+requests.clear()
+r = audit("only-home", "--allow-network", "--url", base, "--request", "仅查看官网首页")
+assert r["mode"] == "page" and len(requests) == 1
+requests.clear()
+for i, request in enumerate(("不要联网检查官网", "看看这个", "不要检查整站", "只做标准官网诊断，同时深度检查")):
+    audit("ambiguous-" + str(i), "--allow-network", "--url", base, "--request", request, reject=True)
+assert not requests
+assert audit("negative", "--request", "无需深查，只做标准官网诊断", "--work", work)["mode"] == "standard"
+fixtures[base + "privacy"] = (302, "", {"Location": "/account/login"})
+r = audit("auth-trust", "--allow-network", "--url", base, "--mode", "deep", "--check-trust")
+assert check(r, "privacy")["state"] == "待核" and all("login" not in url for url, _ in requests)
+
+for i, (code, retry) in enumerate(((429, "60"), (503, "Fri, 25 Dec 2026 23:59:59 GMT"))):
+    fixtures[base + "privacy"] = (code, "", {"Retry-After": retry})
+    requests.clear()
+    name = "retry-" + str(i)
+    result = audit(name, "--allow-network", "--url", base, "--mode", "deep", "--check-trust")
+    assert requests[-1][0] == base + "privacy"
+    requests.clear()
+    path = out / name / "work"
+    ledger = load(path / "access.json")
+    assert ledger["stopped"] and ledger["observations"] == result["observations"]
+    assert ledger["observations"][-1]["headers"]["retry-after"] == retry
+    again = audit(name + "-again", "--mode", "deep", "--work", path)
+    assert again["observations"] == result["observations"] and check(again, "privacy") == check(result, "privacy")
+    save(name + "/work/agent_picks.json", {"articles": [base + "guides/other"]})
+    cli("fetch-sampled", path, reject=True)
+    assert not requests
+for status in (403, 429, 200):
+    requests.clear()
+    fixtures[article] = (status, challenge if status == 200 else "", {})
+    name = "early-" + str(status)
+    r = audit(name, "--url", base, "--allow-network", "--probe-bots")
+    assert len(requests) == 2 and not load(out / name / "work/bots.json").get("probes")
+    html = (out / name / "report.html").read_text()
+    assert "全部可达" not in html and "全站未发布 FAQ" not in html
+    assert r["dimensions"]["platform"] is None and check(r, "access")
+
+legacy_bots = load(work / "bots.json")
+for i, probe in enumerate((dict(bot="ExampleBot", status=200, text="", blocked=True, similarity=0.0),
+                           dict(bot="ExampleBot", status=200, bytes=0, blocked=False, similarity=1.0),
+                           dict(bot="ExampleBot", status=200, state="unknown", similarity=1.0),
+                           dict(bot="ExampleBot", status=200, similarity=0.0, blocked=True))):
+    name = "old-probes-" + str(i)
+    (out / name).mkdir()
+    for part in ("fetch", "technical"):
+        save(name + "/" + part + ".json", load(partial / (part + ".json")))
+    save(name + "/bots.json", dict(legacy_bots, overall_score=0, probes=[legacy_bots["probes"][0], probe]))
+    save(name + "/scores.json", {"dimensions": {"platform": {"score": 0}}})
+    r = audit(name + "-audit", "--work", out / name)
+    assert r["score"] == 80 and r["dimensions"]["platform"] is None
+    assert "全部可达" not in (out / (name + "-audit") / "report.html").read_text()
+for i, url in enumerate((base + "?locale=do-not-export", base + "fr")):
+    src = save("variant-" + str(i) + ".json", [response(base, 200, home), response(url, 403)])
+    r = audit("variant-" + str(i), "--url", base, "--responses", src)
+    assert r["readable"] and check(r, "reading") and check(r, "access") and "do-not-export" not in str(r)
+src = save("reverse.json", [response(base, 403), response(article, 200, document())])
+r = audit("reverse", "--url", base, "--responses", src)
+assert not r["readable"] and r["score"] is None and check(r, "reading", article)
+# Distinct readable variants keep separate identities even if their display paths coincide.
+query = base + "?view=do-not-export"
+qmeta = f'<link rel="canonical" href="{query}">' + schema.replace(article, query)
+src = save("variants.json", [response(base, 200, home), response(query, 200, document(extra=qmeta))])
+r = audit("variants", "--url", base, "--mode", "deep", "--responses", src)
+assert r["readable_pages"] == 2 and "do-not-export" not in str(r)
+assert len({row["sample"] for row in r["checks"] if row["key"] == "reading"}) == 2
+fixtures[query] = (200, document(extra=qmeta), {})
+query_cache = out / "query-cache"
+r = audit("query-work", "--allow-network", "--url", query, "--cache-dir", query_cache)
+assert r["readable"] and "do-not-export" not in str(r)
+for directory in (out / "query-work", query_cache):
+    assert all("do-not-export" not in path.read_text() for path in directory.rglob("*.json"))
 assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
