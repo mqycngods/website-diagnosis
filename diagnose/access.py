@@ -5,7 +5,7 @@ import re
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import unquote, urlsplit
 
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 LABELS = {"challenge": "明确挑战", "suspected": "疑似挑战", "limited": "限流",
           "denied": "普通拒绝", "normal": "正常正文", "unknown": "未测或无法核实",
@@ -150,6 +150,8 @@ def _separate_controls(body):
     """Isolate a control by its DOM boundary, never by the order of siblings."""
     if not body:
         return False
+    for region in body.select("nav, footer, [role=navigation]"):
+        region.replace_with(Tag(name="br"))
     local = False
     for region in body.select("form, aside, [role=dialog], [role=complementary], "
                               "[id*=challenge i], [class*=challenge i], [id*=captcha i], "
@@ -157,32 +159,61 @@ def _separate_controls(body):
         if region.parent is None:
             continue
         if (region.select_one('input[type="password"]')
-                or _INSTRUCTIONS.search(region.get_text(" ", strip=True))):
+                or _INSTRUCTIONS.search(visible_text(region))):
             local = True
-        region.decompose()
+        # A removed form still separates text on its two sides.
+        region.replace_with(Tag(name="br"))
     return local
 
 
-def _copy_blocks(body):
-    """Keep inline spans together, but never join adjacent paragraphs."""
-    containers = {"h1", "h2", "h3", "h4", "h5", "h6",
-                  "p", "div", "section", "article", "main", "li", "blockquote", "td", "dd", "dt", "pre"}
+_BLOCKS = frozenset("""
+    address article aside blockquote body br caption dd div dl dt fieldset figcaption
+    figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table
+    td th tr ul
+""".split())
+
+
+def _hidden(tag):
+    return (tag.name in {"script", "style", "noscript", "template"}
+            or tag.has_attr("hidden") or tag.get("aria-hidden") == "true"
+            or (tag.has_attr("style") and re.search(
+                r"display\s*:\s*none|visibility\s*:\s*hidden", tag["style"], re.I)))
+
+
+def _remove_hidden(root):
+    """Exclude hidden controls before looking for a login or verification prompt."""
+    for tag in root.find_all(_hidden):
+        if tag.parent is not None:
+            tag.decompose()
+
+
+def _copy_blocks(root):
+    """Join source text first. Only block boundaries interrupt an inline run."""
     parts = []
-    parent = None
-    for node in body.descendants:
-        if node.name == "br":
-            if parts:
-                yield " ".join(parts)
-                parts.clear()
-        elif type(node) is NavigableString and node.strip():  # exclude comments
-            block = node.find_parent(containers)
-            if parts and block is not parent:
-                yield " ".join(parts)
-                parts.clear()
-            parent = block
-            parts.append(" ".join(node.split()))
-    if parts:
-        yield " ".join(parts)
+    stack = [None, root] if root else []
+    while stack:
+        node = stack.pop()
+        if type(node) is NavigableString:  # exclude comments and script data
+            parts.append(node)
+            continue
+        if node is not None:
+            if not isinstance(node, Tag) or _hidden(node):
+                continue
+            boundary = node.name in _BLOCKS
+            if boundary:
+                stack.append(None)  # flush on exit as well as entry
+            stack.extend(reversed(node.contents))
+            if not boundary:
+                continue
+        if parts:
+            block = re.sub(r"[ \t\n\r\f]+", " ", "".join(parts)).strip(" ")
+            parts.clear()
+            if block:
+                yield block
+
+
+def visible_text(root):
+    return " ".join(_copy_blocks(root))
 
 
 def _content_blocks(body, *, local, gate, login):
@@ -195,7 +226,7 @@ def _content_blocks(body, *, local, gate, login):
         _flow_sentence(s) for b in _copy_blocks(body) for s in _sentences(b)))
     if restricted:
         for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
-            tag.decompose()
+            tag.replace_with(Tag(name="br"))
     main = body.find("main") or body.find("article") or body
     for block in _copy_blocks(main):
         if local or gate or login:
@@ -208,10 +239,12 @@ def _content_blocks(body, *, local, gate, login):
 
 
 def visible_excerpt(body, title):
-    """Work on a private copy so legacy metrics stay unchanged."""
+    """Filter controls only on a private copy of the body."""
+    if body:
+        _remove_hidden(body)
     login = bool(body and body.select_one('input[type="password"]'))
     local = _separate_controls(body)
-    gate = bool(_INSTRUCTIONS.search(title) or (body and _INSTRUCTIONS.search(body.get_text(" ", strip=True))))
+    gate = bool(_INSTRUCTIONS.search(title) or _INSTRUCTIONS.search(visible_text(body)))
     return "\n".join(_content_blocks(body, local=local, gate=gate, login=login))[:1200]
 
 
@@ -234,27 +267,20 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         safe["retry-after"] = retry
     html = text or ""
     doc = BeautifulSoup(html, "lxml")
-    # Keep style-hidden challenge text out of both the visible count and the excerpt.
-    for tag in doc.select("[style]"):
-        if tag.parent and re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", tag["style"], re.I):
-            tag.decompose()
     refresh = [m.get("content", "") for m in doc.find_all("meta")
                if m.get("http-equiv", "").lower() == "refresh"]
     destinations = [restricted_path(re.split(r";\s*(?:url\s*=\s*)?", value, maxsplit=1,
                                               flags=re.I)[-1].strip(" '\"")) for value in refresh]
     points_to_check = next((path for path in destinations if path and path != "login"), None)
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
-    for tag in doc.select("script,style,template,noscript,[hidden],[aria-hidden=true]"):
-        tag.decompose()
+    _remove_hidden(doc)
     login = bool(doc.select_one('input[type="password"]'))
-    visible = doc.body.get_text(" ", strip=True) if doc.body else ""
+    visible = visible_text(doc.body)
     # An embedded verification widget may precede or follow a perfectly readable article.
     # Markers within it are not evidence of a page-level interstitial.
-    for widget in doc.select("nav, footer, [role=navigation]"):
-        widget.decompose()
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
     local = _separate_controls(doc.body)
-    remaining = doc.body.get_text(" ", strip=True) if doc.body else ""
+    remaining = visible_text(doc.body)
     gate = _INSTRUCTIONS.search(title + " " + remaining)
     # Keep the control signal even when a separate setup note remains visible.
     hint = gate or (local and _INSTRUCTIONS.search(visible))

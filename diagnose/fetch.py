@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from .http_utils import get, is_challenge_page, DEFAULT_HEADERS
 
@@ -251,9 +251,12 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
         js_roots = soup.find_all(id=re.compile(r"(app|root|__next|__nuxt)", re.I))
         root_text_len = [len(r.get_text(strip=True)) for r in js_roots]
 
-        for el in soup.find_all(["script", "style", "nav", "footer", "header"]):
+        from .access import visible_text
+        for el in soup.find_all(["script", "style"]):
             el.decompose()
-        text = soup.get_text(separator=" ", strip=True)
+        for el in soup.find_all(["nav", "footer", "header"]):
+            el.replace_with(Tag(name="br"))
+        text = visible_text(soup)
         result["text_content"] = text
         # 中英文混合口径（中文按字符计）——直接 .split() 会让中文首页的
         # word_count 恒为 1，薄内容判定与 ≥800 词类分析阈值对中文站全部失效。
@@ -332,14 +335,6 @@ def _page_evidence(soup, raw, final):
     """Keep SEO evidence separate from legacy text and scoring inputs."""
     from copy import deepcopy
     body = deepcopy(soup.body) if soup.body else None
-    if body:
-        for tag in body.select("script,style,noscript,template,nav,footer,[hidden],[aria-hidden=true],[style]"):
-            if tag.parent is None:
-                continue
-            if tag.has_attr("style") and not (tag.has_attr("hidden") or tag.get("aria-hidden") == "true"):
-                if not re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", tag["style"], re.I):
-                    continue
-            tag.decompose()
     from .access import visible_excerpt
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     links = []

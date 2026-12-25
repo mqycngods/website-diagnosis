@@ -708,6 +708,36 @@ for name in ("bots", "robots"):
     save(path, original)
 (folder / "omitted.json").rename(ledger)
 assert not requests and not attempts
+# Equivalent inline markup must not introduce a word, a space before a
+# punctuation mark, or a new independent paragraph after a control.
+for i, (plain, marked, expected) in enumerate((
+    ("This may take a few seconds.", "This may take <strong>a few seconds</strong>.", None),
+    ("Please turn cookies on to continue.", "Please turn co<em>oki</em>es on to continue.", None),
+    ("Bake the cookies for ten minutes.", "Ba<b>ke</b> the <em>cookies </em>for ten <span>minutes.</span>",
+     "Bake the cookies for ten minutes."),
+    ("Tilt the lamp .", "Ti<span hidden>skip</span>lt <b>the</b> <i>lamp</i> .", "Tilt the lamp ."),
+    ("调节台灯的角度。", "调节<strong>台<em>灯</em></strong>的角度。", "调节台灯的角度。"),
+    ("Tilt the lamp<br>Move it.", "Tilt the <b>lamp</b><br>Move <span>it</span>.", "Tilt the lamp\nMove it."),
+)):
+    for v, copy in enumerate((plain, marked)):
+        prompt = "Ver<span>ify</span> you are human" if v else "Verify you are human"
+        body = f"<form>{prompt}</form><p>{copy}</p>"
+        fixtures[base] = (200, f"<html><head><title>Guide</title></head><body>{body}</body></html>", {})
+        requests.clear()
+        result = audit(f"inline-{i}-{v}", "--url", base, "--allow-network", "--probe-bots")
+        obs = result["observations"][0]
+        assert obs["visible_chars"] == len("Verify you are human " + plain.replace("<br>", " "))
+        if expected:
+            assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == expected
+        else:
+            assert result["stopped"] and len(requests) == 1 and result["score"] is None
+            assert [c["key"] for c in result["checks"]] == ["access"]
+        signature = (obs["state"], result["score"], result["legacy_blockers"], requests.copy())
+        if not v:
+            reference = signature
+        else:
+            assert signature == reference
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})
