@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import re
 
-from bs4 import BeautifulSoup, Comment, NavigableString
+from bs4 import BeautifulSoup, NavigableString
 
+from .access import remove_hidden, visible_text
 from .config import cfg
 from .http_utils import get, is_challenge_page
 
@@ -37,37 +38,13 @@ _BLOCK_SET = set(_BLOCK_TAGS)
 _NOISE_TAGS = {"button", "select", "option", "label", "noscript", "svg", "template"}
 
 
-def _is_visible(el) -> bool:
-    """跳过 aria-hidden / display:none / hidden 的元素——AI 也看不见它们。"""
-    style = (el.get("style") or "").replace(" ", "").lower()
-    if "display:none" in style or "visibility:hidden" in style:
-        return False
-    if el.get("hidden") is not None:
-        return False
-    if (el.get("aria-hidden") or "").lower() == "true":
-        return False
-    return True
-
-
 def _own_text(el) -> str:
     """只取挂在 el 名下、不属于任何块级后代的文本。
 
     每个文本节点只在「最深的块级祖先」处被取一次，因此全页拼起来不重不漏。
     内联子元素（span/a/strong/br…）整棵取，保证一句被 span 拆开的正文仍然完整。
     """
-    parts = []
-    for child in el.children:
-        # Comment 也是 NavigableString 的子类，不排除就会把
-        # Vue 的 <!--teleport start--> 之类框架注释当成正文
-        if isinstance(child, Comment):
-            continue
-        if isinstance(child, NavigableString):
-            parts.append(str(child))
-        elif getattr(child, "name", None) and child.name not in _BLOCK_SET:
-            # <br> 是行内换行而非块级分界，get_text 不会为它补分隔符；
-            # 不显式补空格会把相邻两段焊成「...needs.But does its...」
-            parts.append(" " + child.get_text(" ", strip=True) + " ")
-    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return visible_text(el, skip_blocks=_BLOCK_SET)
 
 
 def _is_link_soup(el) -> bool:
@@ -118,10 +95,10 @@ def _iter_blocks(soup):
 
     不依赖 <p> 标签：正文写在 div/span 里同样能提取。
     """
+    # Filter the whole subtree first, including inline children and hidden ancestors.
+    remove_hidden(soup)
     for el in soup.find_all(_BLOCK_TAGS):
         if el.name in _NOISE_TAGS or el.find_parent(_NOISE_TAGS):
-            continue
-        if not _is_visible(el):
             continue
         if el.name in _HEADING_TAGS:
             t = el.get_text(" ", strip=True)

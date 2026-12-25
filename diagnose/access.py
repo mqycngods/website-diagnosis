@@ -174,20 +174,21 @@ _BLOCKS = frozenset("""
 
 
 def _hidden(tag):
+    # aria-hidden affects the accessibility tree, not visual presentation.
     return (tag.name in {"script", "style", "noscript", "template"}
-            or tag.has_attr("hidden") or tag.get("aria-hidden") == "true"
+            or tag.has_attr("hidden")
             or (tag.has_attr("style") and re.search(
                 r"display\s*:\s*none|visibility\s*:\s*hidden", tag["style"], re.I)))
 
 
-def _remove_hidden(root):
-    """Exclude hidden controls before looking for a login or verification prompt."""
+def remove_hidden(root):
+    """Prune hidden subtrees on a private DOM before extracting visible text."""
     for tag in root.find_all(_hidden):
         if tag.parent is not None:
             tag.decompose()
 
 
-def _copy_blocks(root):
+def _copy_blocks(root, skip_blocks=()):
     """Join source text first. Only block boundaries interrupt an inline run."""
     parts = []
     stack = [None, root] if root else []
@@ -199,12 +200,14 @@ def _copy_blocks(root):
         if node is not None:
             if not isinstance(node, Tag) or _hidden(node):
                 continue
-            boundary = node.name in _BLOCKS
-            if boundary:
-                stack.append(None)  # flush on exit as well as entry
-            stack.extend(reversed(node.contents))
-            if not boundary:
-                continue
+            # A nested citation block is measured separately. Keep its boundary.
+            if node is root or node.name not in skip_blocks:
+                boundary = node.name in _BLOCKS
+                if boundary:
+                    stack.append(None)  # flush on exit as well as entry
+                stack.extend(reversed(node.contents))
+                if not boundary:
+                    continue
         if parts:
             block = re.sub(r"[ \t\n\r\f]+", " ", "".join(parts)).strip(" ")
             parts.clear()
@@ -212,8 +215,8 @@ def _copy_blocks(root):
                 yield block
 
 
-def visible_text(root):
-    return " ".join(_copy_blocks(root))
+def visible_text(root, *, skip_blocks=()):
+    return " ".join(_copy_blocks(root, skip_blocks))
 
 
 def _content_blocks(body, *, local, gate, login):
@@ -241,7 +244,7 @@ def _content_blocks(body, *, local, gate, login):
 def visible_excerpt(body, title):
     """Filter controls only on a private copy of the body."""
     if body:
-        _remove_hidden(body)
+        remove_hidden(body)
     login = bool(body and body.select_one('input[type="password"]'))
     local = _separate_controls(body)
     gate = bool(_INSTRUCTIONS.search(title) or _INSTRUCTIONS.search(visible_text(body)))
@@ -273,7 +276,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
                                               flags=re.I)[-1].strip(" '\"")) for value in refresh]
     points_to_check = next((path for path in destinations if path and path != "login"), None)
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
-    _remove_hidden(doc)
+    remove_hidden(doc)
     login = bool(doc.select_one('input[type="password"]'))
     visible = visible_text(doc.body)
     # An embedded verification widget may precede or follow a perfectly readable article.

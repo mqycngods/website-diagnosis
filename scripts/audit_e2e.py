@@ -738,6 +738,32 @@ for i, (plain, marked, expected) in enumerate((
         else:
             assert signature == reference
 assert not attempts
+
+# ARIA alone does not alter what a sighted reader sees. Test both a gate
+# and an independent passage, including the separate citation preview.
+passage = ("Turn the lamp toward the book and place it behind your left shoulder "
+           "to keep the light on the page while reading at night.")
+for mark, note, body in (
+    ("plain", "a few seconds", f"<p>{passage}</p>"),
+    ("aria", '<span aria-hidden="true">a few seconds</span>', f'<p aria-hidden="true">{passage}</p>'),
+    ("hidden", 'a few <span aria-hidden="false" hidden>extra</span>seconds',
+     f'<p>{passage}<span style="display:none">extra</span></p>'),
+):
+    for category, content in (("notice", f"<p>This may take {note}.</p>"), ("passage", body)):
+        fixtures[base] = (200, "<html><head><title>Guide</title></head><body><main>"
+                          + content + "<form>Verify you are human</form></main></body></html>", {})
+        requests.clear()
+        name = f"visibility-{mark}-{category}"
+        result = audit(name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+        expected = passage if category == "passage" else "This may take a few seconds."
+        assert result["observations"][0]["visible_chars"] == len(expected + " Verify you are human")
+        if category == "notice":
+            assert len(requests) == 1 and result["stopped"] and result["score"] is None
+            assert [c["key"] for c in result["checks"]] == ["access"]
+        else:
+            assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == passage
+            assert load(out / name / "work/citability.json")["all_blocks"][0]["preview"] == passage
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})
