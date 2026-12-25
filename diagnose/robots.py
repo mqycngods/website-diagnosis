@@ -131,6 +131,12 @@ def fetch_robots(url: str, timeout: int = 15) -> dict:
 
         result["exists"] = True
         result["content"] = resp.text
+        observation = getattr(resp, "access", None)
+        if observation:
+            # Keep same-unit measurements before query redaction or serialization.
+            from .access import public_data
+            result["response"] = {key: observation[key] for key in ("bytes", "visible_chars", "decoded_chars")}
+            result["response"]["public_chars"] = len(public_data(resp.text, "content"))
 
         result["ai_crawler_status"], result["sitemaps"] = parse_declarations(resp.text)
 

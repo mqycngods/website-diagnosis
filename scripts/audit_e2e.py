@@ -627,6 +627,46 @@ for i, rules in enumerate(("User-agent: *\nDisallow: /  # whole site",
     save(name + "/work/access.json", ledger)
     assert audit(name + "-conflict", "--work", folder)["dimensions"]["platform"] is None
     assert not requests and not attempts
+
+# Keep verification evidence even when the document title looks ordinary.
+for control in ("form", "aside"):
+    for i, (copy, excerpt) in enumerate((
+        ("Your browser requires cookies to proceed.", None),
+        ("Open the new window to air the room.", "Open the new window to air the room."),
+        ("Allow cookies to continue. Chill the cookies overnight.", "Chill the cookies overnight."),
+    )):
+        html = (f"<html><head><title>Instructions</title></head><body><main><p>{copy}</p>"
+                f"<{control}>Verify you are human</{control}></main></body></html>")
+        fixtures[base] = (200, html, {})
+        requests.clear()
+        result = audit(f"widget-note-{control}-{i}", "--url", base, "--allow-network", "--probe-bots")
+        if excerpt:
+            assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == excerpt
+        else:
+            assert len(requests) == 1 and result["stopped"] and result["score"] is None
+            assert result["observations"][0]["features"] and len(result["checks"]) == 1
+
+# The baseline counts decoded characters. Wire bytes and visible characters
+# are distinct measurements and cannot be substituted for that length.
+fixtures[base] = (200, document("柔和的灯光。" * 40), {})
+fixtures[base + "robots.txt"] = (200, "User-agent: *\nDisallow: / # 站点策略\n", {})
+result = audit("decoded", "--url", base, "--allow-network", "--probe-bots")
+folder = out / "decoded/work"
+assert result["dimensions"]["platform"] == 60
+requests.clear()
+assert audit("decoded-replay", "--work", folder)["score"] == result["score"]
+for name in ("bots", "access"):
+    original = load(folder / (name + ".json"))
+    changed = load(folder / (name + ".json"))
+    if name == "bots":
+        changed["baseline"]["length"] -= 1
+    else:
+        policy = next(o for o in changed["observations"] if o["url"] == base + "robots.txt")
+        policy["bytes"] -= 2
+    save("decoded/work/" + name + ".json", changed)
+    assert audit("inconsistent-" + name, "--work", folder)["dimensions"]["platform"] is None
+    save("decoded/work/" + name + ".json", original)
+assert not requests and not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

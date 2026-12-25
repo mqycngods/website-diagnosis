@@ -168,6 +168,8 @@ class Scope:
                                    ua=bot or "浏览器 UA", simulated=bool(bot),
                                    size=getattr(response, "byte_count", None),
                                    observed_at=getattr(response, "observed_at", None))
+            # probe_bots compares decoded text, not the wire size or rendered text.
+            observation["decoded_chars"] = len(response.text)
             observation["is_target"] = current == self.root.geturl()
             self.observations[current, ua] = observation
             self.last_response[url, ua] = observation

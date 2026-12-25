@@ -277,6 +277,17 @@ def _same_target(data, bots):
     baseline = [o for o in rows if o.get("simulated") is False and o.get("is_target") is True]
     if len(baseline) != 1 or baseline[0] != data["fetch"].get("access") or baseline[0].get("status") != 200:
         return False
+    length = (bots.get("baseline") or {}).get("length")
+    entry = baseline[0]
+    if "decoded_chars" in entry:
+        if type(entry["decoded_chars"]) is not int or entry["decoded_chars"] != length:
+            return False
+    else:
+        # Old ledgers lack decoded length. Visible text is a lower bound on
+        # the full HTML, not an exact measurement of it.
+        visible = entry.get("visible_chars")
+        if type(length) is not int or type(visible) is not int or length < visible:
+            return False
     for row in rows:
         if row.get("simulated") or row is baseline[0]:
             if (row.get("url") != display or row.get("is_target") is not True
@@ -309,9 +320,28 @@ def _policy_observed(data, robots):
     if robots.get("exists") is False:
         return (row.get("status") == 404 and row.get("state") == "error" and not content
                 and isinstance(statuses, dict) and set(statuses.values()) == {"NO_ROBOTS_TXT"})
-    return (robots.get("exists") is True and row.get("status") == 200
-            and row.get("state") == "normal" and type(row.get("bytes")) is int
-            and row["bytes"] > 0 and bool(content))
+    if (robots.get("exists") is not True or row.get("status") != 200
+            or row.get("state") != "normal" or type(row.get("bytes")) is not int
+            or row["bytes"] <= 0 or not content):
+        return False
+    source = robots.get("response")
+    if source is not None:
+        if not isinstance(source, dict) or any(
+                type(row.get(key)) is not int or source.get(key) != row[key]
+                for key in ("bytes", "visible_chars", "decoded_chars")):
+            return False
+        # The retained text can be shorter than the decoded response. Apply
+        # the same redaction on initial collection and offline replay.
+        public_chars = len(public_data(content, "content"))
+        if public_chars != source.get("public_chars"):
+            return False
+        if len(content) != source["decoded_chars"]:
+            return public_chars == len(content) < source["decoded_chars"]
+    elif "decoded_chars" in row:
+        return False
+    # For older records, compare the retained text using the same visibility
+    # rules as collection. Do not assume a particular wire encoding.
+    return row.get("visible_chars") == classify(policy, 200, text=content)["visible_chars"]
 
 
 def complete_batch(bots, measured, robots, page_url):

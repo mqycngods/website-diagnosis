@@ -77,7 +77,7 @@ def public_data(value, field=""):
 
 
 _ACCESS_COPY = re.compile(
-    r"\b(?:seconds?|moments?|waiting|redirect(?:ing|ed)?|verification|security check|"
+    r"\b(?:waiting|redirect(?:ing|ed)?|verification|security check|"
     r"security of|connection|checking|processing|processed|stay on|automatically|captcha|"
     r"sign[ -]?in|log[ -]?in|credentials|authenticate|authentication|puzzle|challenge|"
     r"one[ -]time code|account details|password|passcode|not a robot|prove you are human)\b"
@@ -96,13 +96,23 @@ _INSTRUCTIONS = re.compile(
     r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
 
 
-# Only apply this filter in the presence of a gate, login or verification
-# control. A normal article about cookies or browsers is still ordinary copy.
+# Look for an operation and its object in the same sentence. A noun like
+# "cookies" or "window" on its own is not evidence of a browser instruction.
 _FLOW_NOTE = re.compile(
-    r"\b(?:cookies?|javascript|browser|session|account|welcome back|destination|"
-    r"new (?:window|tab|screen)|another (?:window|tab)|next (?:screen|step|stage)|"
+    r"\b(?:enable|accept|turn on|unblock|requires?|activate)\b.*"
+    r"\b(?:cookies?|javascript|browser settings?)\b"
+    r"|\b(?:allow|needs?)\s+(?:(?:all|the|your|browser|third[ -]party)\s+)*"
+    r"(?:cookies?|javascript)\b(?!\s+to\s+(?!(?:continue|proceed|access|verify|use|view|load|open|be)\b))"
+    r"|\b(?:cookies?|javascript)\b.*\b(?:enabled|disabled|allowed|required|turned on|blocked)\b"
+    r"|\b(?:destination|page|link|window|tab|screen|next step|next stage)\b.*"
+    r"\b(?:opens?|appears?|loads?|shortly|continue|proceed)\b"
+    r"|\b(?:open|launch|appear|load)\w* in (?:a |an )?(?:new|another|separate) (?:tab|window)\b"
+    r"|\b(?:welcome back|your (?:session|account)|access (?:the |your )?account|"
     r"(?:this|our) (?:site|website|service|process)|will (?:open|appear|be taken))\b"
-    r"|浏览器|新窗口|标签页|目标页|账号|账户|欢迎回来|会话|下一步|这里会|本站|即将", re.I)
+    r"|(?:开启|启用|允许|接受|打开|需要).*(?:浏览器|Cookie|JavaScript)"
+    r"|(?:浏览器|Cookie|JavaScript).*(?:开启|启用|允许|接受|设置)"
+    r"|(?:窗口|标签页|目标页).*(?:将|显示|打开|加载)|(?:打开|显示|加载).*(?:窗口|标签页|目标页)"
+    r"|欢迎回来|您的(?:账号|账户|会话)|下一步|这里会|本站|即将", re.I)
 
 
 def _separate_controls(body):
@@ -144,36 +154,41 @@ def _copy_blocks(body):
         yield " ".join(parts)
 
 
-def _content_blocks(body, restricted):
-    """Use the same independent paragraphs for admission and visible evidence."""
+def _content_blocks(body, *, local, gate, login):
+    """Use the same paragraph and sentence boundaries for admission and evidence."""
     if not body:
         return
-    if restricted:
+    # A heading alone cannot establish that setup instructions are an article.
+    if gate or login or (local and any(_FLOW_NOTE.search(b) for b in _copy_blocks(body))):
         for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
             tag.decompose()
     main = body.find("main") or body.find("article") or body
     for block in _copy_blocks(main):
-        if restricted and (_ACCESS_COPY.search(block) or _INSTRUCTIONS.search(block)
-                           or _FLOW_NOTE.search(block)):
-            continue
-        yield block
+        if local or gate or login:
+            sentences = re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])", block)
+            block = "".join(s for s in sentences if not (
+                _ACCESS_COPY.search(s) or _INSTRUCTIONS.search(s) or _FLOW_NOTE.search(s)
+            )).strip()
+        if block:
+            yield block
 
 
 def visible_excerpt(body, title):
     """Work on a private copy so legacy metrics stay unchanged."""
     login = bool(body and body.select_one('input[type="password"]'))
     local = _separate_controls(body)
-    restricted = login or local or bool(_INSTRUCTIONS.search(title))
-    return "\n".join(_content_blocks(body, restricted))[:1200]
+    gate = bool(_INSTRUCTIONS.search(title) or (body and _INSTRUCTIONS.search(body.get_text(" ", strip=True))))
+    return "\n".join(_content_blocks(body, local=local, gate=gate, login=login))[:1200]
 
 
 def _independent_copy(body, *, gate, local, login):
-    # Unbounded prompts leave adjacent notes ambiguous. An isolated widget
-    # permits independent copy on either side, including short instructions.
+    # Unbounded prompts leave adjacent notes ambiguous. A local widget alone
+    # does not impose a minimum article length on an otherwise ordinary page.
     if not body or (gate and not local):
         return False
-    for block in _content_blocks(body, gate or login or local):
-        if (len(re.findall(r"[^\W\d_]+", block)) >= 3
+    for block in _content_blocks(body, gate=gate, login=login, local=local):
+        if (local and not gate and not login) or (
+                len(re.findall(r"[^\W\d_]+", block)) >= 3
                 or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
             return True
     return False
@@ -211,10 +226,12 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
     local = _separate_controls(doc.body)
     remaining = doc.body.get_text(" ", strip=True) if doc.body else ""
-    hint = _INSTRUCTIONS.search(title + " " + (remaining or visible))
+    gate = _INSTRUCTIONS.search(title + " " + remaining)
+    # Keep the control signal even when a separate setup note remains visible.
+    hint = gate or (local and _INSTRUCTIONS.search(visible))
     substantive = False
     if hint or script or login:
-        substantive = _independent_copy(doc.body, gate=bool(hint), local=local, login=login)
+        substantive = _independent_copy(doc.body, gate=bool(gate), local=local, login=login)
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":
@@ -222,7 +239,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         safe["location"] = location
     if points_to_check:
         flags.append("meta refresh → 验证路径 " + points_to_check)
-    if hint:
+    if hint and (gate or not substantive):
         flags.append(hint.group())
     if script:
         flags.append("挑战脚本标记")
