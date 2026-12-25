@@ -241,8 +241,9 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
     if not fetch_failed:
 
         # ── ② 抓到了但读不出内容（no_ssr 命中时抑制：无 SSR 必然薄）──
-        if _fetch_ok(fetch) and not no_ssr:
-            wc = fetch.get("word_count") or 0
+        if (_fetch_ok(fetch) and not no_ssr and type(fetch.get("word_count")) is int
+                and fetch["word_count"] >= 0):
+            wc = fetch["word_count"]
             has_headings = bool(fetch.get("heading_structure")) or bool(fetch.get("h1_tags"))
             if wc < _THIN_WORDS:
                 blockers.append(_blocker(
@@ -250,7 +251,9 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
                     "首页正文极薄",
                     f"首页 word_count={wc}（阈值 <{_THIN_WORDS}），无实质正文可供引用",
                     "inferred"))
-            elif wc < _THIN_WORDS_WITH_NO_HEADINGS and not has_headings:
+            elif (wc < _THIN_WORDS_WITH_NO_HEADINGS and not has_headings
+                  and isinstance(fetch.get("heading_structure"), list)
+                  and isinstance(fetch.get("h1_tags"), list)):
                 blockers.append(_blocker(
                     "no_heading_structure", "readability", "抓到但读不出内容",
                     "首页正文薄且无任何标题层级",
@@ -290,6 +293,7 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             if _ok(articles):
                 pages += [p for p in (articles.get("pages") or []) if _fetch_ok(p)]
                 pages += [p for p in (articles.get("product_pages") or []) if _fetch_ok(p)]
+            pages = [p for p in pages if isinstance(p.get("freshness"), dict)]
             if len(pages) >= _FRESHNESS_MIN_SAMPLES:
                 def _has_date(p):
                     fr = p.get("freshness") or {}

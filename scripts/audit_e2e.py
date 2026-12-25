@@ -295,6 +295,12 @@ assert audit("partial-audit", "--work", partial)["score"] is None
 save("partial/technical.json", {"security_score": 80, "https": True, "security_matrix": []})
 measured = audit("only-technical", "--work", partial)
 assert measured["score"] == 80 and measured["dimensions"]["platform"] is None
+assert measured["legacy_blockers"] == 0
+(out / "minimal").mkdir()
+save("minimal/technical.json", load(partial / "technical.json"))
+save("minimal/fetch.json", {"url": base, "status_code": 200, "word_count": 110})
+save("minimal/articles.json", {"pages": [{"status_code": 200}, {"status_code": 200}]})
+assert audit("missing-signals", "--work", out / "minimal")["legacy_blockers"] == 0
 assert "白名单中放行" not in (out / "only-technical/report.html").read_text(encoding="utf-8")
 # The first simulated challenge ends the run even if additional probes were authorized.
 def mixed_mock(url, headers, timeout):
