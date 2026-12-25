@@ -110,8 +110,9 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
             result["error"] = "未取得完整 HTML"
             return result
 
+        from .access import label_text, public_url, visible_text
         title = soup.find("title")
-        result["title"] = title.get_text(strip=True) if title else None
+        result["title"] = label_text(title) if title else None
 
         for meta in soup.find_all("meta"):
             name = meta.get("name", meta.get("property", ""))
@@ -126,7 +127,7 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
 
         for level in range(1, 7):
             for h in soup.find_all(f"h{level}"):
-                text = h.get_text(strip=True)
+                text = label_text(h)
                 result["heading_structure"].append({"level": level, "text": text})
                 if level == 1:
                     result["h1_tags"].append(text)
@@ -251,7 +252,6 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
         js_roots = soup.find_all(id=re.compile(r"(app|root|__next|__nuxt)", re.I))
         root_text_len = [len(r.get_text(strip=True)) for r in js_roots]
 
-        from .access import visible_text
         for el in soup.find_all(["script", "style"]):
             el.decompose()
         for el in soup.find_all(["nav", "footer", "header"]):
@@ -263,16 +263,21 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
         from .text_metrics import word_count as _word_count
         result["word_count"] = _word_count(text)
 
-        base = urlparse(final).netloc
+        # Compare canonical origins, retaining the original URL for authorised
+        # sampling. The public path cannot substitute for a query-bearing link.
+        origin = urlparse(public_url(final))[:2]
         for a in soup.find_all("a", href=True):
             href = urljoin(final, a["href"])
-            if urlparse(href).netloc == base:
-                link = {"url": href, "text": a.get_text(strip=True)}
-                if urlparse(href).query:
+            parsed = urlparse(href)
+            if parsed.scheme not in ("http", "https") or parsed.username is not None:
+                continue
+            link = {"url": href, "text": label_text(a)}
+            if origin[1] and urlparse(public_url(href))[:2] == origin:
+                if parsed.query:
                     link["has_query"] = True
                 result["internal_links"].append(link)
-            elif urlparse(href).scheme in ("http", "https"):
-                result["external_links"].append({"url": href, "text": a.get_text(strip=True)})
+            else:
+                result["external_links"].append(link)
 
         for img in soup.find_all("img"):
             result["images"].append({
@@ -339,11 +344,11 @@ def _page_evidence(soup, raw, final):
     """Keep SEO evidence separate from legacy text and scoring inputs."""
     from copy import deepcopy
     body = deepcopy(soup.body) if soup.body else None
-    from .access import visible_excerpt
+    from .access import label_text, visible_excerpt
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     links = []
     for a in soup.find_all("a", href=True):
-        label = a.get_text(" ", strip=True)
+        label = label_text(a, " ")
         if re.search(r"privac|terms|legal|隐私|条款|服務條款|隱私", a["href"] + " " + label, re.I):
             links.append({"href": a["href"], "text": label})
     return {

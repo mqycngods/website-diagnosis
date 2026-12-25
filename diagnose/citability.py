@@ -9,7 +9,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from .access import prepare_body, remove_control, visible_text, without_instructions
+from .access import label_text, prepare_body, remove_control, visible_text, without_instructions
 from .config import cfg
 from .http_utils import get, is_challenge_page
 
@@ -104,7 +104,7 @@ def _iter_blocks(soup):
         if el.name in _NOISE_TAGS or el.find_parent(_NOISE_TAGS):
             continue
         if el.name in _HEADING_TAGS:
-            t = el.get_text(" ", strip=True)
+            t = label_text(el, " ")
             if t:
                 yield "heading", t
             continue

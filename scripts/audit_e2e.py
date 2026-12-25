@@ -1327,6 +1327,69 @@ for name, stamp, age, tier, conflict in (
         assert selected["recorded_age_days"] == age and selected["tier"] is None
         assert all("天数待核" in text and "time_tag" in text for text in (html, md))
 
+# A source can disappear before its linked article is selected. Canonicalize
+# the origin for discovery without turning other origins into internal links.
+for name, origin in (("upper", "https://EXAMPLE.TEST"), ("port", "https://example.test:443")):
+    source = base + "guides/start"
+    restricted = path + "#part"
+    links = [origin, "http://example.test", "https://example.test:8443",
+             "https://docs.example.test", "https://other.test"]
+    fixtures[source] = (200, document("".join(
+        f'<a href="{host}/guides/lighting?edition=do-not-export#part">Guide</a>' for host in links)), {})
+    fixtures[base] = (200, document(), {})
+    audit("origin-" + name, "--url", base, "--allow-network")
+    work = out / ("origin-" + name) / "work"
+    for url in (source, other):
+        save(work / "agent_picks.json", {"articles": [url]})
+        cli("fetch-sampled", work)
+        if url == source:
+            row = load(work / "articles.json")["pages"][0]
+            assert len(row["internal_links"]) == 1 and row["internal_links"][0]["has_query"]
+            assert len(row["external_links"]) == 4
+        assert load(work / "access.json")["hidden_paths"] == [path]
+        save(work / "agent_picks.json", {"articles": [left], "products": [restricted]})
+        snapshot = {f: f.read_bytes() for f in work.iterdir()}
+        requests.clear()
+        cli("fetch-sampled", work, reject=True)
+        assert not requests and snapshot == {f: f.read_bytes() for f in work.iterdir()}
+
+# A cache hit must replay an intact response. A reference-bearing article
+# can be readable while remaining ineligible for persistent caching.
+serial = str(17 ** 6)
+for name, text, private in (
+    ("direction", "To find the Request ID open the settings menu and select the support tab.", False),
+    ("sentence", "The request ID is printed on the back of the lamp. Keep your receipt for support.", False),
+    ("regular", "The reference number appears on your receipt.", False),
+    ("numeric", "Save the receipt. Request Number " + serial, True),
+    ("segments", "Keep the package. Reference ID: #AB-" + serial + ":Z.", True),
+    ("markup", "More information. Req<span>uest</span> ID: #" + serial, True),
+    ("inline-digits", "Keep the box. Request ID: #AB-<b>" + serial + "</b>.", True),
+    ("heading", "<h2>Request <b>ID</b>: #" + serial + "</h2><p>Keep the receipt for support.</p>", True),
+    ("anchor", '<a href="/service">Request <b>ID</b>: #' + serial + '</a> For help, call us.', True),
+    ("notice", "Access denied. You do not have permission to access this URL. Request ID: #" + serial, True),
+):
+    folder = out / ("ref-" + name)
+    cache = folder / "cache"
+    fixtures[base] = (200, "<html><head><title>Lamps</title></head><body><main>" + text + "</main></body></html>", {})
+    requests.clear()
+    live = audit("ref-" + name, "--url", base, "--allow-network", "--cache-dir", cache)
+    assert sum(u == base for u, ua in requests) == 1
+    assert any(load(f)["url"] == base for f in cache.glob("*.json")) != private
+    if name == "notice":
+        assert len(requests) == 1 and live["stopped"] and live["score"] is None
+    else:
+        assert live["readable"]
+        excerpt = check(live, "intent")["value"]["可见正文节选"]
+        assert ("[redacted]" in excerpt) if private else (excerpt == text)
+    requests.clear()
+    for fmt in ("json", "markdown", "html"):
+        cli("render", folder / "work", "--url", base, "--domain", "example.test", "--format", fmt,
+            "--output", folder / ("legacy." + fmt))
+    assert not requests and load(folder / "legacy.json")["audit"] == live
+    assert all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
+    again = audit("again-" + name, "--url", base, "--allow-network", "--cache-dir", cache)
+    assert again == live and sum(u == base for u, ua in requests) == int(private)
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

@@ -65,8 +65,29 @@ _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r
 # Redact labelled references independently of the page classification. An
 # article quoting an error can still be readable and contain a request ID.
 _REFERENCE = re.compile(
-    r"\b((?:reference|request)\s+(?:id|number))\b[\s:#]+"
-    r"\w+(?:[.:-]\w+)*", re.I)
+    r"\b((?:reference|request)\s+(?:id|number))\b"
+    # Without a separator, require a digit in the immediately following token.
+    # A sentence explaining how to locate the ID is still ordinary copy.
+    r"(?:\s*[:#][\s:#]*|\s+(?=[\w.:-]*\d))\w+(?:[.:-]\w+)*", re.I)
+
+
+def label_text(tag, separator=""):
+    """Preserve inline boundaries in labelled references until serialization."""
+    joined = tag.get_text().strip()
+    if _REFERENCE.search(joined):
+        return joined
+    return tag.get_text(separator, strip=True)
+
+
+def contains_reference(text):
+    """Check raw markup and joined inline text without changing the response."""
+    if _REFERENCE.search(text):
+        return True
+    if not ("<" in text or "&" in text):
+        return False
+    doc = BeautifulSoup(text, "lxml")
+    return bool(_REFERENCE.search(visible_text(doc.body)) or _REFERENCE.search(doc.get_text())
+                or _REFERENCE.search(doc.get_text(" ")))
 
 
 def public_data(value, field=""):
@@ -79,6 +100,8 @@ def public_data(value, field=""):
         return [public_data(item, field) for item in value]
     if not isinstance(value, str):
         return value
+    if field in ("raw", "raw_preview", "__raw_preview", "html") and contains_reference(value):
+        return "（含请求或参考编号的原始片段已省略）"
     value = _REFERENCE.sub(r"\1 [redacted]", value)
     if "?" not in value:
         return value
