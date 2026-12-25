@@ -209,6 +209,52 @@ def _blocker_list(raw) -> list:
     return raw if isinstance(raw, list) else []
 
 
+def _technical_evidence(technical):
+    """Use only explicit observations of recognized headers. Counts alone are not rows."""
+    from diagnose.technical import HEADERS
+
+    if not _ok(technical):
+        return {"error": technical["error"]} if isinstance(technical, dict) and "error" in technical else {}
+    expected = [label for _, label, _ in HEADERS]
+    matrix = technical.get("security_matrix")
+    measured = {}
+    conflicts = set()
+    for row in matrix if isinstance(matrix, list) else []:
+        if not isinstance(row, dict) or type(row.get("present")) is not bool:
+            continue
+        name = row.get("header")
+        if not isinstance(name, str) or name not in expected:
+            continue
+        if name in measured and measured[name]["present"] != row["present"]:
+            conflicts.add(name)
+        measured[name] = row
+    rows = [measured[name] for name in expected if name in measured and name not in conflicts]
+    return dict(technical, security_matrix=rows, headers_measured=len(rows),
+                headers_present=sum(row["present"] for row in rows) if rows else None,
+                headers_total=len(expected))
+
+
+def _dated_page(page):
+    """Drop placeholders before both article selection and the multi-page date check."""
+    from diagnose.freshness import _parse_date
+
+    if not isinstance(page, dict) or "freshness" not in page:
+        return page
+    page = page.copy()
+    fr = page.pop("freshness")
+    if not _ok(fr):
+        return page
+    # extract_freshness emits a complete record even when it finds no usable date.
+    if fr.get("tier") == "unknown":
+        fields = ("date_published", "date_modified", "best_date", "age_days", "source")
+        if all(k in fr and fr[k] is None for k in fields):
+            page["freshness"] = fr.copy()
+    elif isinstance(fr.get("best_date"), str) and _parse_date(fr["best_date"]):
+        if type(fr.get("age_days")) is int and isinstance(fr.get("tier", ""), str):
+            page["freshness"] = fr.copy()
+    return page
+
+
 def _coverage_note(fetch, blocker_error):
     """Check availability separately from the result of each blocker rule."""
     missing = []
@@ -351,7 +397,15 @@ def build_report_from_dict(data: dict, domain: str, url: str,
 
     # 新鲜度是文章级信号：首页无日期时，用最新鲜的抽样文章页代替（派生逻辑在 diagnose/context.py）
     from diagnose.context import derive_site_freshness
-    fetch = derive_site_freshness(fetch, articles)
+    technical = _technical_evidence(technical)
+    if _ok(articles):
+        articles = dict(articles)
+        for group in ("pages", "product_pages"):
+            if isinstance(articles.get(group), list):
+                articles[group] = [_dated_page(page) for page in articles[group]]
+    fetch = derive_site_freshness(_dated_page(fetch), articles)
+    freshness = fetch.get("freshness")
+    date_state = "unmeasured" if not freshness else "dated" if freshness.get("best_date") else "absent"
 
     # P0 阻塞判定：render 路径同样现算一遍（规则同源），这样没有 analyze
     # 阶段 p0_blockers 的旧数据也能得到确定性口径——横幅的「疑似阻塞」提示
@@ -377,7 +431,13 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     comp = [ComponentScore(key=c.key, name=c.name, score=c.score, weight=c.weight,
                            measured=c.measured, note=c.note) for c in cards]
     geo = engine.geo_score(cards)
-    label = _score_label(geo)
+    measured = [c for c in comp if c.measured]
+    scope = "site" if len(measured) > 1 else "dimension" if measured else "unmeasured"
+    label = _score_label(geo) if scope == "site" else ""
+    score_note = ""
+    if scope != "site":
+        score_note = (f"仅有{measured[0].name}一项得分，其他维度未测，无法评定整站表现。"
+                      if measured else "没有可核实的维度得分，无法评定整站表现。")
 
     # findings：来自 agent scores.json（中文） + 分析器产出的 issues（新）
     findings = []
@@ -680,6 +740,16 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     coverage_note = _coverage_note(fetch, blocker_error)
     if not blockers:
         executive_summary.p0_blocking_note = coverage_note or "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。"
+    elif score_note:
+        # Preserve the blocker evidence without implying readiness for a site-wide assessment.
+        confirmed = [b["title"] for b in blockers if b.get("confidence") == "deterministic"]
+        pending = [b["title"] for b in blockers if b.get("confidence") != "deterministic"]
+        notes = [coverage_note] if coverage_note else []
+        if confirmed:
+            notes.append(f"已确认 {len(confirmed)} 项 P0 级阻塞，请先修复{'、'.join(confirmed)}。")
+        if pending:
+            notes.append(f"已有 {len(pending)} 项疑似阻塞（{'、'.join(pending)}），请逐项复核。")
+        executive_summary.p0_blocking_note = " ".join(notes)
     elif coverage_note:
         if any(b.get("confidence") == "deterministic" for b in blockers):
             # Preserve the established repair priority, including any pending items.
@@ -690,12 +760,18 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                 f"{coverage_note} 已有 {len(blockers)} 项疑似阻塞（{titles}），请逐项复核。"
             )
 
+    if score_note:
+        chart_visibility["gauge"] = False
+        executive_summary.overall_assessment = score_note
+        executive_summary.recommended_next_step = "核对已记录的证据，在授权范围内补充未测维度。"
+
     # ── 构建最终 ReportData ──────────────────────────────────
     report = ReportData(
         domain=domain, url=url,
         audit_date=audit_date or date.today().isoformat(),
         geo_score=geo, label=label, label_zh=ZH_LABEL.get(label, label),
-        description=scores.get("description", "") if _ok(scores) else "",
+        description=score_note or (scores.get("description", "") if _ok(scores) else ""),
+        score_scope=scope, score_note=score_note, date_state=date_state,
         components=comp,
         citability=citability, bots=bots, robots=robots, schema=schema, fetch=fetch,
         brand={}, technical=technical, scores=scores,

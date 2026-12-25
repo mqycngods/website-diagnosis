@@ -123,6 +123,14 @@ class ReportData:
     chart_data: dict = field(default_factory=dict)
     p0_assessed: bool = False  # 首页检查记录完整，与是否命中阻塞分开表示
     p0_coverage_note: str = ""
+    score_scope: str = "site"
+    score_note: str = ""
+    date_state: str = "unmeasured"
+
+    @property
+    def site_score(self):
+        """Keep geo_score for existing clients, but never grade a single dimension as a site."""
+        return self.geo_score if self.score_scope == "site" else None
 
     @property
     def blocker_review(self):
@@ -152,4 +160,4 @@ class ReportData:
         return {"confirmed": confirmed, "pending": pending, "unlinked": unlinked}
 
     def to_dict(self):
-        return asdict(self)
+        return dict(asdict(self), site_score=self.site_score)

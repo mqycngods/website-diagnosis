@@ -1006,6 +1006,44 @@ for name, evidence, assessed, keys in (
     dom = BeautifulSoup((out / ("check-" + name) / "report.html").read_text(encoding="utf-8"), "lxml")
     assert note in dom.select_one("#p0-gate").text and ("待核" in note) != assessed
     assert all(b["evidence"] in dom.select_one("#p0-tier").text for b in raw["p0_blockers"])
+    # The numeric score remains compatible without implying a site grade.
+    assert result["site_score"] is None and raw["score_scope"] == "dimension"
+    assert not raw["label"] and not raw["executive_summary"]["label_zh"]
+    assert not raw["chart_visibility"]["gauge"] and not dom.select_one("#chart-gauge")
+    assert "仅有技术基础" in dom.select_one("#geo-score").text and "可进行 GEO 优化" not in note
+    assert "全缺" not in dom.select_one("#technical").text and "日期未测" in dom.select_one("#technical").text
+assert not attempts
+
+no_date = dict(date_published=None, date_modified=None, best_date=None, age_days=None, tier="unknown", source=None)
+dated = dict(no_date, best_date="2026-01-01", age_days=7, tier="fresh", source="time_tag")
+headers = load(out / "document-inside/work/technical.json")["security_matrix"]
+enabled = [dict(h, present=True, value="example") for h in headers]
+for name, matrix, freshness, count, date_state in (
+    ("unknown", None, {}, 0, "unmeasured"),
+    ("bad", [None, {"present": "false"}], {"tier": "unknown"}, 0, "unmeasured"),
+    ("subset", [enabled[0], headers[1]], no_date, 2, "absent"),
+    ("all-absent", headers, no_date, 6, "absent"),
+    ("all-present", enabled, dated, 6, "dated"),
+    ("mixed", enabled[:2] + headers[2:], dated, 6, "dated"),
+):
+    work = out / ("signals-" + name)
+    work.mkdir()
+    save(work / "fetch.json", dict(url=base, status_code=200, text_content="A short example.", freshness=freshness))
+    save(work / "technical.json", dict(https=True, security_score=80, security_matrix=matrix))
+    requests.clear()
+    a = audit("evidence-" + name, "--work", work)
+    for fmt in ("json", "html", "markdown"):
+        cli("render", work, "--url", base, "--domain", "example.test", "--format", fmt, "--output", work / fmt)
+    report = load(work / "json")
+    assert not requests and report["geo_score"] == a["score"] == 80 and a["site_score"] is None
+    assert report["technical"]["headers_measured"] == count and report["date_state"] == date_state
+    assert ("内容无机器可读日期" in str(report["findings"])) == (date_state == "absent")
+    for path in (work / "html", out / ("evidence-" + name) / "report.html"):
+        dom = BeautifulSoup(path.read_text(encoding="utf-8"), "lxml")
+        tech = dom.select_one("#technical")
+        assert len(tech.select("tbody tr")) == count and ("全缺" in tech.text) == (name == "all-absent")
+        assert ("未检测到机器可读日期" in tech.text) == (date_state == "absent")
+    assert "GEO 总分" not in (work / "markdown").read_text(encoding="utf-8")
 assert not attempts
 
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],

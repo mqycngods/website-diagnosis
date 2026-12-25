@@ -27,6 +27,7 @@
 {% if not audit.readable and audit.readable_pages %}入口页未评分，已单独检查 {{ audit.readable_pages }} 个可读样本。
 {% elif not audit.readable %}整页正文无法核实，未评分。
 {% elif audit.score is none %}仅列样本证据，未计算站点评分。
+{% elif audit.score_scope == "dimension" %}单维得分 {{ audit.score }} / 100。{{ audit.score_note }}
 {% else %}站点评分 {{ audit.score }} / 100，补充检查不计分。
 {% endif %}
 </header>

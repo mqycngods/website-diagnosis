@@ -1,5 +1,13 @@
 {% import "sections/_macros.html.j2" as m %}
 <section class="section" id="geo-score">
+  {% if report.site_score is none %}
+  {{ m.sub_head("已测维度", "", "整站未评级", "none") }}
+  <article class="verdict">
+    {% for c in report.components if c.measured %}<h3>{{ c.name }} {{ c.score }}/100</h3>{% endfor %}
+    <p>{{ report.score_note }}</p>
+    <p>{{ report.executive_summary.recommended_next_step }}</p>
+  </article>
+  {% else %}
   {{ m.sub_head("分析总结 · GEO 就绪度评分", "核心判断 + 五维就绪度评分（引用度 31.25% · 内容 25% · 技术 18.75% · Schema 12.5% · 爬虫 12.5%）。", report.label_zh or report.label, m.tag_class(report.geo_score)) }}
 
   <article class="verdict" style="margin-bottom:24px">
@@ -13,7 +21,7 @@
       <b>{{ report.geo_score }}<span class="score-max"> / 100</span></b>
       <strong>{{ report.label_zh or report.label }}</strong>
       <div class="total-gauge">
-        {% if report.chart_data.gauge %}<div id="chart-gauge" class="chart chart-gauge"></div>{% else %}{{ m.not_measured("综合评分", "至少一个已测维度") }}{% endif %}
+        {% if report.chart_data.gauge %}<div id="chart-gauge" class="chart chart-gauge"></div>{% else %}{{ m.not_measured("综合评分", "至少两个已测维度") }}{% endif %}
       </div>
     </aside>
     <div class="bars">
@@ -21,6 +29,7 @@
     </div>
   </div>
 
+  {% endif %}
   {# 各维度得分理由（折叠面板）：仅在有任一 note 时渲染 #}
   {% set notes_exist = report.components | selectattr("note") | list | length > 0 %}
   {% if notes_exist %}
@@ -37,7 +46,7 @@
           <div class="dim-note-head">
             <span class="dim-note-name">{{ c.name }}</span>
             <span class="dim-note-weight">权重 {{ "%.2f"|format(c.weight * 100) }}%</span>
-            <span class="dim-note-score">{{ c.score }}<span class="dim-note-max"> / 100</span></span>
+            <span class="dim-note-score">{% if c.measured %}{{ c.score }}<span class="dim-note-max"> / 100</span>{% else %}未测量{% endif %}</span>
           </div>
           {% if c.note %}
           <p class="dim-note-text">{{ c.note }}</p>

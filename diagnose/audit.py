@@ -437,8 +437,6 @@ def site_data(data, observations):
     if not any(i.get("status") in ("Present", "Missing", "Broken") for i in inventory) or clean["schema"].get("error"):
         clean["schema"] = {}
     clean.setdefault("robots", {}).setdefault("ai_crawler_status", {})
-    if clean.get("technical"):
-        clean["technical"].setdefault("llms", {})
     return clean
 
 
@@ -639,6 +637,9 @@ def assemble(args, mode, page, data, observations, captured, scope):
               "readable": valid, "readable_pages": len(pages), "observations": observations,
               "stopped": bool(limited or (scope and scope.stopped) or data.get("access", {}).get("stopped")),
               "checks": sorted(e.rows.values(), key=lambda row: row["key"] != "access"), "score": report.geo_score if report else None,
+              "score_scope": report.score_scope if report else "unmeasured",
+              "site_score": report.site_score if report else None,
+              "score_note": report.score_note if report else "",
               "dimensions": {c.key: c.score if c.measured else None for c in report.components} if report else {},
               "legacy_findings": len(report.findings) if report else None,
               "legacy_blockers": len(report.p0_blockers) if report else None}

@@ -489,7 +489,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
     <div class="toc-group">
       <div class="toc-group-title">01 总览</div>
       <a href="#p0-gate" class="toc-sub">P0 前置修改判定</a>
-      <a href="#geo-score" class="toc-sub">分析总结 · GEO 就绪度评分</a>
+      <a href="#geo-score" class="toc-sub">{{ "已测维度" if report.site_score is none else "分析总结 · GEO 就绪度评分" }}</a>
     </div>
 
     {# GROUP 02 — GEO DIAGNOSIS #}
@@ -539,7 +539,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
       <header class="group-head">
         <span class="group-no">01</span>
         <h2>总览</h2>
-        <p>Executive Overview · 10 秒看清 GEO 现状</p>
+        <p>{{ "本次检查范围与证据" if report.site_score is none else "Executive Overview · 10 秒看清 GEO 现状" }}</p>
         
       </header>
       {% include "sections/composite.html.j2" %}

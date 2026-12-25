@@ -16,7 +16,8 @@ def render_markdown(report, output_path=None) -> str:
     a("")
     a(f"- 诊断对象：{report.url}")
     a(f"- 诊断日期：{report.audit_date}")
-    a(f"- GEO 总分：**{report.geo_score}**（{report.label_zh or report.label}）")
+    if report.site_score is not None:
+        a(f"- GEO 总分：**{report.geo_score}**（{report.label_zh or report.label}）")
     if report.description:
         a(f"- 核心判断：{report.description}")
     # P0 前置修改判定：与 HTML 报告的「核心判断 / 行动清单」两处提示保持一致。
@@ -32,6 +33,26 @@ def render_markdown(report, output_path=None) -> str:
     for c in report.components:
         note = (c.note or "").replace("|", "\\|")
         a(f"| {c.name} | {c.score if c.measured else '未测量'} | {c.weight:.0%} | {note} |")
+    a("")
+
+    tech = report.technical
+    if tech.get("headers_measured") is not None:
+        a("## 技术记录")
+        a("")
+        a("- " + ("HTTPS 已启用" if tech.get("https") is True else
+                  "未启用 HTTPS" if tech.get("https") is False else "HTTPS 未测"))
+        if tech["headers_measured"]:
+            a(f"- 安全响应头已测 {tech['headers_measured']}/{tech['headers_total']} 项")
+        else:
+            a("- 安全响应头未测")
+        for row in tech["security_matrix"]:
+            a(f"  - {row['header']} {'已配置' if row['present'] else '缺失'}")
+    if report.date_state == "dated":
+        a(f"- 记录日期 {report.fetch['freshness']['best_date']}")
+    elif report.date_state == "absent":
+        a("- 未检测到机器可读日期")
+    else:
+        a("- 内容日期未测")
     a("")
 
     if report.findings:
