@@ -1422,22 +1422,21 @@ for name, fragment, field in (
         assert "[redacted]" in load(work / "citability.json")["all_blocks"][0]["content"]
     else:
         item = page[field][1 if field == "heading_structure" else 0]
-        assert (item["text"] == serial) if name == "plain" else ("[redacted]" in item["text"])
+        assert "[redacted]" in item["text"]
         if field == "trust_links":
             assert item["href"] == "/privacy"
         if name == "external":
             assert item["url"] == "https://other.test/" and "Help" in item["text"]
-    assert any(load(f)["url"] == base for f in cache.glob("*.json")) == (name == "plain")
+    assert not any(load(f)["url"] == base for f in cache.glob("*.json"))
     requests.clear()
     replay = audit("reuse-" + name, "--work", work)
     for fmt in ("json", "markdown", "html"):
         cli("render", work, "--url", base, "--domain", "example.test", "--format", fmt,
             "--output", folder / ("legacy." + fmt))
     assert not requests and replay == live == load(folder / "legacy.json")["audit"]
-    if name != "plain":
-        assert all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
+    assert all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
     assert audit("repeat-" + name, "--url", base, "--allow-network", "--cache-dir", cache) == live
-    assert sum(u == base for u, _ in requests) == int(name != "plain")
+    assert sum(u == base for u, _ in requests) == 1
 
 fixtures[base] = (200, document('<h2>Model #' + serial + '</h2><a href="/service">' + serial +
                                 '</a><p>Find the Request ID in settings.</p>'), {})
@@ -1497,6 +1496,47 @@ for mode in ("page", "standard", "deep"):
     assert len(requests) == 1 and live["stopped"] and live["score"] is None
     assert live["observations"][0]["state"] == "denied" and live["observations"][0]["status"] == 200
     assert [row["key"] for row in live["checks"]] == ["access"]
+
+# An isolated field label can introduce a value in the next block.
+# A sentence that happens to end in the same words cannot.
+for name, fragment, expected, private in (
+    ("definition", "<dl><dt>Req<i>uest</i> ID</dt><dd>" + serial + "</dd></dl>", serial, True),
+    ("table", "<table><tr><th>Reference Number</th><td>Q" + serial + "</td></tr></table>", serial, True),
+    ("rows", "<table><tr><td>REQUEST ID</td></tr><tr><td>" + serial + "</td></tr></table>", serial, True),
+    ("split", "<div> Ref<b>erence</b> I<span>D</span> </div>\n <a href='/service'>"
+     "A-" + serial[:3] + "<b>" + serial[3:] + "</b></a>", serial, True),
+    ("short", "<div>Request ID</div><p>" + serial[:2] + "</p>", serial[:2], True),
+    ("tutorial", "<h2>Find the <em>Request ID</em></h2><p>" + serial + "</p>", serial, False),
+    ("manual", "<p>Where to find your reference number</p><div>MX-" + serial + "</div>", serial, False),
+    ("date", "<h2>How to locate the Request ID</h2><p>2030-11-08</p>", "2030-11-08", False),
+    ("body", "<h2>Reference ID</h2><p>2030 service instructions for owners.</p>", "2030 service", False),
+):
+    folder = out / ("field-" + name)
+    cache = folder / "cache"
+    fixtures[base] = (200, document(fragment + "<p>" + copy + "</p>"), {})
+    requests.clear()
+    live = audit(folder.name, "--url", base, "--allow-network", "--cache-dir", cache)
+    assert live["readable"] and sum(url == base for url, _ in requests) == 1
+    work = folder / "work"
+    page = load(work / "fetch.json")
+    for value in (page["text_content"], page["visible_excerpt"], check(live, "intent")["value"]["可见正文节选"]):
+        assert (expected in value) != private
+        assert ("[redacted]" in value) == private
+    if name == "split":
+        assert page["internal_links"][0] == {"url": base + "service", "text": "[redacted]"}
+    assert any(load(f)["url"] == base for f in cache.glob("*.json")) != private
+    snapshot = {f: f.read_bytes() for f in work.iterdir()}
+    requests.clear()
+    assert audit("read-field-" + name, "--work", work) == live
+    for fmt in ("json", "markdown", "html"):
+        cli("render", work, "--url", base, "--domain", "example.test", "--format", fmt,
+            "--output", folder / ("legacy." + fmt))
+    assert not requests and snapshot == {f: f.read_bytes() for f in work.iterdir()}
+    assert load(folder / "legacy.json")["audit"] == live
+    if private and expected == serial:
+        assert all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
+    assert audit("again-field-" + name, "--url", base, "--allow-network", "--cache-dir", cache) == live
+    assert sum(url == base for url, _ in requests) == int(private)
 
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],

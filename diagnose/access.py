@@ -66,7 +66,7 @@ _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r
 # article quoting an error can still be readable and contain a request ID.
 _REFERENCE = re.compile(
     r"\b((?:reference|request)\s+(?:id|number))\b"
-    # Only explicit separators can introduce a value in the next block.
+    # A sentence ending in the label cannot claim the next block.
     r"(?:\s*[:#][\s:#]*|[^\S\r\n]+(?=[\w.:-]*\d))"
     r"(?P<value>"
     # A full stop may end a sentence. Across blocks, accept only a marked
@@ -77,6 +77,20 @@ _REFERENCE = re.compile(
     r"|\w+(?:[.:-]\w+|(?:\s+[-:]\s*|[-:]\s+)"
     r"(?=(?:[a-z_]+\s*[-:]\s*)*[a-z_]*\d)\w+)*"
     r")", re.I)
+
+
+_FIELD_LABEL = re.compile(
+    r"^[^\S\r\n]*(?:reference|request)[^\S\r\n]+(?:id|number)[^\S\r\n]*\r?\n"
+    r"(?=\s*(?=[\w.:-]*\d)\w+(?:[.:-]\w+)*[^\S\r\n]*\r?$)", re.I | re.M)
+
+
+def _reference_text(text):
+    """Treat an isolated label and an isolated digit-bearing token as a field.
+
+    Only use real block boundaries. Replacing one newline in the matching
+    view preserves the original node offsets, including split inline words.
+    """
+    return _FIELD_LABEL.sub(lambda match: match[0][:-1] + ":", text)
 
 
 def join_blocks(blocks):
@@ -103,7 +117,7 @@ def reference_nodes(root):
 
     masked = {}
     index = 0
-    for match in _REFERENCE.finditer("".join(parts)):
+    for match in _REFERENCE.finditer(_reference_text("".join(parts))):
         start, end = match.span("value")
         while index < len(nodes):
             pos, node = nodes[index]
@@ -144,7 +158,7 @@ def label_text(tag, separator="", *, masks=None):
 
 def contains_reference(text):
     """Check raw markup and joined inline text without changing the response."""
-    if _REFERENCE.search(text):
+    if _REFERENCE.search(_reference_text(text)):
         return True
     if not ("<" in text or "&" in text):
         return False
@@ -164,7 +178,7 @@ def public_data(value, field=""):
         return value
     if field in ("raw", "raw_preview", "__raw_preview", "html") and contains_reference(value):
         return "（含请求或参考编号的原始片段已省略）"
-    value = _REFERENCE.sub(r"\1 [redacted]", value)
+    value = _REFERENCE.sub(r"\1 [redacted]", _reference_text(value))
     if "?" not in value:
         return value
     if _URL_FIELD.search(str(field)):
@@ -567,7 +581,7 @@ def restriction_notice(text, title="", *, extracted=False):
         if not isinstance(value, str):
             return ""
         # Keep an opaque reference as one token. Never return it as evidence.
-        value = _REFERENCE.sub(r"\1 id", value.casefold())
+        value = _REFERENCE.sub(r"\1 id", _reference_text(value.casefold()))
         return " ".join(re.findall(r"\w+", value))
 
     body, heading = words(text), words(title)
