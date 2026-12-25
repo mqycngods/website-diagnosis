@@ -340,7 +340,8 @@ def _page_evidence(soup, raw, final):
                 if not re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", tag["style"], re.I):
                     continue
             tag.decompose()
-    main = (body.find("main") or body.find("article") or body) if body else None
+    from .access import visible_excerpt
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
     links = []
     for a in soup.find_all("a", href=True):
         label = a.get_text(" ", strip=True)
@@ -353,7 +354,7 @@ def _page_evidence(soup, raw, final):
         "alternates": [{"lang": a["hreflang"], "href": a.get("href", "")}
                        for a in soup.select('link[rel~=alternate][hreflang]')],
         "trust_links": links[:40],
-        "visible_excerpt": main.get_text(" ", strip=True)[:1200] if main else "",
+        "visible_excerpt": visible_excerpt(body, title),
         "jsonld_blocks": len(soup.select('script[type="application/ld+json"]')),
     }
 

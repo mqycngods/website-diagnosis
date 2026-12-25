@@ -89,7 +89,14 @@ _ACCESS_COPY = re.compile(
     r"|(?:选择|点击|按住|拖动|完成|填写|输入).*(?:图片|按钮|确认|继续|邮箱|账号|帐号|滑块)", re.I)
 
 
-def _separate_controls(body, instructions, *, restricted):
+_INSTRUCTIONS = re.compile(
+    r"checking your browser|just a moment|(?:please\s+)?verify (?:that )?you are (?:a )?human"
+    r"(?:\s+(?:to (?:continue|proceed)|before (?:continuing|proceeding)))?"
+    r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
+    r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
+
+
+def _separate_controls(body, *, restricted):
     """Remove bounded UI regions and remember whether they contain an access step."""
     if not body:
         return False
@@ -102,7 +109,7 @@ def _separate_controls(body, instructions, *, restricted):
         if region.parent is None:
             continue
         if (region.select_one('input[type="password"]')
-                or instructions.search(region.get_text(" ", strip=True))):
+                or _INSTRUCTIONS.search(region.get_text(" ", strip=True))):
             local = True
             if restricted:
                 # With a gate title or login, plain notes following the control
@@ -118,7 +125,8 @@ def _separate_controls(body, instructions, *, restricted):
 
 def _copy_blocks(body):
     """Keep inline spans together, but never join adjacent paragraphs."""
-    containers = {"p", "div", "section", "article", "main", "li", "blockquote", "td", "dd", "dt", "pre"}
+    containers = {"h1", "h2", "h3", "h4", "h5", "h6",
+                  "p", "div", "section", "article", "main", "li", "blockquote", "td", "dd", "dt", "pre"}
     parts = []
     parent = None
     for node in body.descendants:
@@ -137,7 +145,17 @@ def _copy_blocks(body):
         yield " ".join(parts)
 
 
-def _independent_copy(body, instructions, *, gate, local, login):
+def visible_excerpt(body, title):
+    """Use the same control boundaries on a private copy, leaving legacy metrics intact."""
+    if not body:
+        return ""
+    login = bool(body.select_one('input[type="password"]'))
+    _separate_controls(body, restricted=login or bool(_INSTRUCTIONS.search(title)))
+    main = body.find("main") or body.find("article") or body
+    return "\n".join(_copy_blocks(main))[:1200]
+
+
+def _independent_copy(body, *, gate, local, login):
     # A page-level prompt with no isolated control makes adjacent explanations
     # ambiguous, regardless of their wording, length or punctuation.
     if not body or (gate and not local):
@@ -147,7 +165,7 @@ def _independent_copy(body, instructions, *, gate, local, login):
     found = False
     for block in _copy_blocks(body):
         access_copy = _ACCESS_COPY.search(block)
-        if instructions.search(block) or (login and access_copy):
+        if _INSTRUCTIONS.search(block) or (login and access_copy):
             return False
         if not access_copy and (len(re.findall(r"[^\W\d_]+", block)) >= 3
                                 or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
@@ -184,18 +202,13 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     # Markers within it are not evidence of a page-level interstitial.
     for widget in doc.select("nav, footer, [role=navigation]"):
         widget.decompose()
-    instructions = re.compile(
-        r"checking your browser|just a moment|(?:please\s+)?verify (?:that )?you are (?:a )?human"
-        r"(?:\s+(?:to (?:continue|proceed)|before (?:continuing|proceeding)))?"
-        r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
-        r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
-    local = _separate_controls(doc.body, instructions, restricted=login or bool(instructions.search(title)))
+    local = _separate_controls(doc.body, restricted=login or bool(_INSTRUCTIONS.search(title)))
     remaining = doc.body.get_text(" ", strip=True) if doc.body else ""
-    hint = instructions.search(title + " " + (remaining or visible))
+    hint = _INSTRUCTIONS.search(title + " " + (remaining or visible))
     substantive = False
     if hint or script or login:
-        substantive = _independent_copy(doc.body, instructions, gate=bool(hint), local=local, login=login)
+        substantive = _independent_copy(doc.body, gate=bool(hint), local=local, login=login)
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":
