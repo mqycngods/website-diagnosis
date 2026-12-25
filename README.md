@@ -36,6 +36,8 @@ python report.py audit --mode page --url https://example.test/ --responses sampl
 
 ### 联网与隐私
 
+单页请求可写“检查指定网址，允许现在联网”，仍须传入 `--allow-network` 和指定的 `--url`。单独的时间词不代表授权。请求中同时要求等待确认或暂缓时，命令在访问前退出。
+
 - 默认离线。站点获准后才可运行 `python report.py audit --mode standard --url "$URL" --allow-network --out check-live`。单页不跟随跳转。站级只访问同主机的公开地址，逐跳核对协议、主机和公网解析，最多五跳。每个采集范围最多 64 次请求，单个响应最多 5 MB。可用 `--cache-dir` 复用同一批缓存。缓存不自动过期。
 - `--probe-bots` 仅用于另获授权的原有站级 UA 模拟。深度模式使用 `--check-trust` 核对发现的同主机隐私和服务条款链接，使用可重复的 `--subdomain https://docs.example.test/` 逐个指定下级主机的页面。离线输入只读已有证据。禁止猜测子域、跟随验证页或访问带凭据的 URL。
 - `--lighthouse` 只导入已获准的 Lighthouse 或 PageSpeed JSON，核对测量地址、设备和时间。本工具不向性能服务传网址，不发起付费请求。缺数据、失败响应或地址不同均为未测。

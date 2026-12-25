@@ -88,10 +88,19 @@ _PAGE_WORDS = re.compile(
     r"\b(?:please|audit|check|inspect|this|the|only|review|online)\b|\s+", re.I)
 
 
+# A time word has no authority on its own. Recognize it only inside a
+# complete grant, after mode_for has checked denials and selected one page.
+_PAGE_GRANT = re.compile(
+    r"(?:(?:允许|授权|可以)(?:现在|立即)|(?:现在|立即)(?:允许|授权|可以))"
+    r"(?:联网|访问|采集)")
+
+
 def _page_authorized(clauses):
     for clause in clauses:
         if re.search(r"[\u3400-\u9fff]", clause):
             clause = re.sub(r"\s+", "", clause)
+        if _PAGE_GRANT.fullmatch(clause):
+            continue  # Remaining clauses still have to pass.
         if _PAGE_WORDS.sub("", _PAGE_OBJECT.sub(" ", clause)):
             return False
     return True

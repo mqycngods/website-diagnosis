@@ -590,6 +590,24 @@ for i, text in enumerate(("仅供参考，检查给定链接", "检查这个页�
     audit(f"pending-{i}", "--url", base, "--allow-network", "--request", text, reject=True)
     assert not requests
 
+# Only a complete permission clause can qualify a page request. A later or
+# earlier hold, a missing network flag or a probe option must still stop it.
+for i, text in enumerate(("检查指定网址，允许现在联网", "现在允许访问，请检查此页面")):
+    requests.clear()
+    result = audit(f"authorized-page-{i}", "--request", text, "--url", base, "--allow-network")
+    assert result["mode"] == "page" and [url for url, _ in requests] == [base]
+requests.clear()
+for i, (text, flags) in enumerate((
+    ("检查指定网址，允许现在联网，暂缓采集", ["--allow-network"]),
+    ("等确认后再访问，现在允许联网，检查此页面", ["--allow-network"]),
+    ("检查指定网址，不允许现在联网", ["--allow-network"]),
+    ("检查指定网址，现在", ["--allow-network"]),
+    ("允许现在联网，检查指定网址", []),
+    ("检查指定网址，允许现在联网", ["--allow-network", "--probe-bots"]),
+)):
+    audit(f"withheld-page-{i}", "--request", text, "--url", base, *flags, reject=True)
+    assert not requests and not attempts
+
 for i, (title, control) in enumerate((
     ("Just a moment", "<aside>Verify you are human</aside>"),
     ("Sign in", '<form><input type="password"></form>'),
