@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -91,9 +92,11 @@ class FileCache:
         self._mem.set(url, ua, resp)
         # Persist only responses that can be replayed unchanged without writing
         # URL parameters to disk. Query-bearing responses remain in memory.
-        from .access import public_data
+        # Never rewrite cached HTML. Skip ambiguous raw references, including
+        # relative attributes, JSON strings and query-only links.
         if ("?" in url or "?" in resp.url or any("?" in str(v) for v in resp.headers.values())
-                or public_data(resp.text) != resp.text):
+                or re.search(r"""[?][^\s"'<>]|<[^>]*[?]""", resp.text)
+                or re.search(r"&#(?:0*63|x0*3f);|&quest;", resp.text, re.I)):
             return
         try:
             (self.dir / f"{cache_key(url, ua)}.json").write_text(

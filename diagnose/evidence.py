@@ -38,11 +38,13 @@ class Evidence:
     def __init__(self):
         self.rows = {}
 
-    def add(self, url, key, title, state, value, action, verify):
-        identity = (url, key)
+    def add(self, url, key, title, state, value, action, verify, *, sample=None):
+        identity = (url, key, sample)
         if identity not in self.rows:
             self.rows[identity] = dict(url=public_url(url), key=key, title=title, state=state,
                                        value=value, action=action, verify=verify)
+            if sample is not None:
+                self.rows[identity]["sample"] = sample
 
     def page(self, p, *, intent="", expected="", organization="", single=False, deep=False):
         url = p.get("final_url") or p.get("url") or ""

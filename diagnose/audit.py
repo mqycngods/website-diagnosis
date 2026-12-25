@@ -5,13 +5,13 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 from .access import STOP, classify, public_data, public_url
 from .cache import FileCache
 from .evidence import Evidence
 from .fetch import fetch_page
-from .scope import Scope, target
+from .scope import Scope, link_id, target
 
 MODES = {"page": "单页", "standard": "标准", "deep": "深度"}
 WORK = ("fetch", "articles", "pages", "robots", "bots", "technical", "schema",
@@ -52,18 +52,36 @@ def load(work, single=False):
 
 def mode_for(args):
     text = args.request.strip()
-    negative = r"(?:不要|不用|无需|不必|禁止|别|不做|不查|不进行|不允许|不|no |without |do not )"
-    deep = r"(?:深度|深查|deep audit)"
-    single = r"(?:单页|单篇|这一页|这个页面|本页|此页|这页|首页|主页|single page|home\s?page)"
+    negative = r"(?:不要|不用|无需|不必|禁止|别|不|勿|严禁|no\b|without\b|do not\b|don't\b)"
+    deep = r"(?:深度|深查|deep\b)"
+    single = (r"(?:单页|单篇|这一页|这个页面|本页|此页|这页|首页|主页|当前页|"
+              r"single page|home\s?page|(?:只|仅|限于|only)[^，,。；;]*(?:页|URL|链接|网址))")
     site = r"(?:官网|整站|全站|站点|标准|website|site audit)"
-    if args.allow_network and text and re.search(
-            negative + r"[^，,。；;]{0,8}(?:联网|访问|采集|抓取|探测)|离线|offline", text, re.I):
-        raise ValueError("请求限制联网，未开始采集")
-    # Remove negated scopes before matching keywords. Narrowing takes precedence.
-    text = re.sub(negative + r"\s*(?:做|查|检查|进行|使用|跑)?\s*" + deep, "", text, flags=re.I)
-    if args.allow_network and re.search(negative + r"[^，,。；;]{0,6}(?:" + site + "|" + single + ")", text, re.I):
-        raise ValueError("联网范围存在否定或冲突，请明确授权目标")
-    if args.html or re.search(single + r"|(?:只|仅|only).{0,8}(?:URL|链接|页面|网址)", text, re.I):
+    denied = []
+    positive = []
+    for clause in re.split(r"[，,。；;！!\n]", text):
+        match = re.search(negative, clause, re.I)
+        if match:
+            denied.append(clause[match.start():])
+            clause = clause[:match.start()]
+        positive.append(clause)
+    text = "，".join(positive)
+    if args.allow_network:
+        limits = (
+            (args.probe_bots, r"模拟|UA\b|爬虫|探针|bot|user.agent"),
+            (args.subdomain, r"子域|子站|subdomain"),
+            (args.check_trust, r"信任|条款|隐私|privacy|terms"),
+            (args.mode == "deep" or re.search(deep, text, re.I), deep),
+        )
+        for clause in denied:
+            if any(enabled and re.search(pattern, clause, re.I) for enabled, pattern in limits):
+                raise ValueError("采集选项与明确限制冲突，未开始采集")
+            if (re.search(r"联网|访问|采集|抓取|网络|network|online|整站|全站|站点|官网", clause, re.I)
+                    or not any(re.search(pattern, clause, re.I) for _, pattern in limits)):
+                raise ValueError("请求限制或未明确授权采集范围")
+        if re.search(r"离线|offline", args.request, re.I):
+            raise ValueError("请求限制联网，未开始采集")
+    if args.html or re.search(single, text, re.I):
         mode = "page"
     elif re.search(deep, text, re.I):
         if re.search(r"标准|(?:仅|只).{0,4}(?:官网|站点|整站)", text):
@@ -80,9 +98,11 @@ def mode_for(args):
         raise ValueError("离线输入不能与联网采集混用")
     if args.probe_bots and (not args.allow_network or mode == "page"):
         raise ValueError("模拟 UA 需要单独授权站级采集")
-    if args.allow_network and args.request and mode == "standard" and not re.search(
-            site, text, re.I):
-        raise ValueError("联网范围不明确，请指定单页或站级模式")
+    if args.allow_network and args.request and mode == "standard":
+        narrow = re.search(r"只|仅|限于|only", text, re.I)
+        whole = re.search(r"标准|整站|全站|(?:官网|站点)(?:诊断|检查)?$", text, re.I)
+        if not re.search(site, text, re.I) or (narrow and not whole):
+            raise ValueError("联网范围不明确，请指定单页或站级模式")
     if args.work and args.responses:
         raise ValueError("采集目录与离线对照请分开复核，避免混入不同批次")
     if args.html and (args.work or args.responses):
@@ -162,19 +182,40 @@ def old_observations(page, bots):
     return result
 
 
+def complete_batch(bots, measured):
+    from .bots import summarize
+    from .crawlers import AI_CRAWLERS
+    probes = bots.get("probes") or []
+    baseline = bots.get("baseline") or {}
+    if (bots.get("error") or baseline.get("status") != 200
+            or type(baseline.get("length")) is not int or baseline["length"] <= 0
+            or len(probes) != len(AI_CRAWLERS) or len(measured) != len(probes)):
+        return False
+    seen = {o.get("ua"): o for o in measured}
+    if set(seen) != set(AI_CRAWLERS) or {p.get("bot") for p in probes} != set(AI_CRAWLERS):
+        return False
+    for p in probes:
+        name = p["bot"]
+        o = seen[name]
+        if (p.get("class") != AI_CRAWLERS[name]["class"] or type(p.get("blocked")) is not bool
+                or p.get("block_reason") not in (None, "content_stripped")
+                or bool(p.get("block_reason")) != p["blocked"]
+                or p.get("state", "normal") not in ("normal", "compared")
+                or p.get("bytes") == 0 or ("text" in p and not (p["text"] or "").strip())
+                or p.get("status") not in (200, 203) or o.get("status") != p["status"]
+                or type(p.get("similarity")) not in (int, float) or not 0 < p["similarity"] <= 1
+                or o["state"] not in ("normal", "compared") or o.get("bytes") == 0):
+            return False
+    return all(bots.get(k) == v for k, v in summarize(probes).items())
+
+
 def site_data(data, observations):
     """Keep measured scores intact. Don't feed inconclusive probes into scoring or P0."""
     from copy import deepcopy
     clean = deepcopy(data)
     bots = clean.get("bots") or {}
-    probes = bots.get("probes") or []
     measured = [o for o in observations if o.get("simulated") and o["state"] != "redirect"]
-    if (not probes or bots.get("error") or bots.get("verdict") == "INCONCLUSIVE"
-            or not {p.get("bot") for p in probes}.issubset({o.get("ua") for o in measured})
-            or any(p.get("state") == "unknown" or p.get("bytes") == 0 or p.get("text") == ""
-                   or p.get("status") not in (200, 203) for p in probes)
-            or any(o["state"] not in ("normal", "compared") or o.get("bytes") == 0
-                   or o.get("status") not in (200, 203) for o in measured)):
+    if not complete_batch(bots, measured):
         clean["bots"] = {"error": "缺少可核实的完整模拟访问对照", "probes": []}
         dims = clean.get("scores", {}).get("dimensions")
         if isinstance(dims, dict):
@@ -211,11 +252,27 @@ def deep_checks(e, args, page, data, pages, captured, scope):
               {"链": chain, "最终地址": p.get("final_url") if chain else None},
               "核对协议、主机、尾斜线和语言落点。", "复查每跳状态和 Location，超出范围即停。")
 
-    saved = data.get("access", {}).get("supplemental", [])
+    ledger = data.get("access", {})
+    saved = ledger.get("supplemental", [])
+    batch = ledger.get("batch")
+    ids = ledger.get("link_ids", {})
 
     def reach(destination, kind, label, permitted):
-        # Replay observations for the same selected link; never re-request it.
-        if not scope:
+        number = None
+        if kind == "subdomain":
+            if scope:
+                number = len(scope.link_ids) + 1
+                scope.link_ids[str(number)] = link_id(scope.batch, destination)
+            elif batch:
+                identity = link_id(batch, destination)
+                matches = [r for r in saved if r["key"] == kind
+                           and ids.get(str(r.get("sample"))) == identity]
+                if len(matches) == 1:
+                    row = matches[0]
+                    e.add(destination, kind, label, row["state"], row["value"], row["action"],
+                          row["verify"], sample=row["sample"])
+                    return
+        elif not scope:
             for row in saved:
                 if row["key"] == kind and row["url"] == public_url(destination):
                     e.add(destination, kind, label, row["state"], row["value"], row["action"], row["verify"])
@@ -228,6 +285,7 @@ def deep_checks(e, args, page, data, pages, captured, scope):
             if local is not scope:
                 for obs in local.observations.values():
                     obs["is_target"] = False
+                    obs["sample"] = number
                 scope.observations.update(local.observations)
                 scope.stopped.update(local.stopped)
         sample = sample or {}
@@ -238,12 +296,14 @@ def deep_checks(e, args, page, data, pages, captured, scope):
         e.add(destination, kind, label, state,
               {"来源": public_url(root), "状态": status, "最终地址": public_url(sample.get("final_url")),
                "访问": sample.get("access"), "标题": sample.get("title"), "链": sample.get("redirects")},
-              "对照已批准清单核对链接和实际内容。", "用同一地址核对最终响应和正文，排除软 404。")
+              "对照已批准清单核对链接和实际内容。", "用同一地址核对最终响应和正文，排除软 404。",
+              sample=number)
 
     prior_subdomains = [r for r in saved if r["key"] == "subdomain"]
     if not args.subdomain and prior_subdomains:
-        for row in prior_subdomains:
-            e.add(row["url"], row["key"], row["title"], row["state"], row["value"], row["action"], row["verify"])
+        for index, row in enumerate(prior_subdomains, 1):
+            e.add(row["url"], row["key"], row["title"], row["state"], row["value"],
+                  row["action"], row["verify"], sample=row.get("sample", index))
     elif not args.subdomain:
         e.add(root, "subdomains", "授权子域", "未测", [], "先取得明确清单。", "只核对清单内地址。")
     for item in dict.fromkeys(args.subdomain):
@@ -278,6 +338,7 @@ def run(args, collect):
         raise ValueError("请提供页面 URL 或离线材料")
     if len(args.subdomain) > 12:
         raise ValueError("单次子域清单上限为 12")
+    args.subdomain = [urldefrag(item).url for item in args.subdomain]
     for item in args.subdomain:
         if not root or not target(item).hostname.endswith("." + target(root).hostname):
             raise ValueError("只接受明确的下级子域 URL")
@@ -323,7 +384,12 @@ def assemble(args, mode, page, data, observations, captured, scope):
     site = mode != "page"
     # Page identity comes from the original sample. A display URL has no query
     # string and cannot identify the response that supplied this page.
-    valid = usable(page)
+    entry_blocked = any(
+        o["state"] in STOP and not o.get("simulated")
+        and o.get("is_target", o.get("url") == root)
+        for o in observations
+    )
+    valid = usable(page) and not entry_blocked
     pages = {root: page} if valid else {}
     if site:
         articles = data.get("articles", {})
@@ -354,7 +420,7 @@ def assemble(args, mode, page, data, observations, captured, scope):
               else "未取得可核实整页，暂停页面检查和评分",
               "按采集时间、路径和测试出口核对站方访问日志及防护事件。" if limited else "请补充完整页面或已获授权的响应。",
               "获准后在同一出口、同一地址和相同 UA 下复测，核对状态与正文。" if limited else "核对原始 HTML 是否包含完整页面结构和可见正文。")
-    for (url, _), row in e.rows.items():
+    for (url, _, _), row in e.rows.items():
         source = captured.get(url) or pages.get(url) or {}
         sample = (source.get("access") or {}).get("sample")
         if sample is not None:

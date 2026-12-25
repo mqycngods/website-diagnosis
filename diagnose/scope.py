@@ -1,9 +1,11 @@
 """Bounded HTTP transport for CLI audits. No proxy, credentials or automatic redirects."""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 from contextlib import contextmanager
@@ -81,6 +83,11 @@ def _request(url, headers, timeout):
         conn.close()
 
 
+def link_id(batch, destination):
+    """Batch-local equality check. Only the ledger needs this digest."""
+    return hashlib.sha256((batch + "\n" + urldefrag(destination).url).encode()).hexdigest()
+
+
 class Scope:
     def __init__(self, root, cache=None, *, single=False):
         self.root = target(urldefrag(root).url)
@@ -91,6 +98,8 @@ class Scope:
         self.last_response = {}
         self.observations = {}
         self.outputs = {}
+        self.batch = os.urandom(16).hex()
+        self.link_ids = {}
         self.requests = 0
         self.brand_lookup = False
 
@@ -99,6 +108,9 @@ class Scope:
         previous = previous or {}
         ledger = dict(previous, stopped=bool(self.stopped or previous.get("stopped")),
                       observations=[*previous.get("observations", []), *self.observations.values()])
+        if self.link_ids:
+            ledger["batch"] = self.batch
+            ledger["link_ids"] = self.link_ids
         if checks:
             ledger["supplemental"] = [row for row in checks if row["key"] in
                                       ("privacy", "terms", "subdomain") and row["state"] != "未测"]

@@ -425,6 +425,73 @@ assert r["readable"] and "do-not-export" not in str(r)
 for directory in (out / "query-work", query_cache):
     assert all("do-not-export" not in path.read_text() for path in directory.rglob("*.json"))
 assert not attempts
+# Standalone legacy fetch evidence overrides a stale score, including in the old renderer.
+gate_work = out / "legacy-gate"
+gate_work.mkdir()
+save("legacy-gate/fetch.json", dict(url=base, status_code=200, text_content="Hold on",
+                                    headers={"sg-captcha": "challenge"}))
+save("legacy-gate/technical.json", {"https": True, "security_score": 80, "security_matrix": []})
+r = audit("legacy-gate-audit", "--work", gate_work)
+cli("render", gate_work, "--domain", "example.test", "--url", base,
+    "--format", "json", "--output", out / "legacy-gate.json")
+assert load(out / "legacy-gate.json")["geo_score"] is None and r["score"] is None
+assert [c["key"] for c in r["checks"]] == ["access"]
+
+fixtures[base] = (200, document(), {})
+for i, text in enumerate(("仅核对官网当前页", "只分析官网这个商品详情页")):
+    requests.clear()
+    assert audit("narrow-" + str(i), "--url", base, "--allow-network", "--request", text)["mode"] == "page"
+    assert len(requests) == 1
+requests.clear()
+audit("deny-probes", "--url", base, "--allow-network", "--probe-bots",
+      "--request", "检查官网，不要使用模拟 UA", reject=True)
+assert not requests
+assert audit("deny-depth", "--url", base, "--allow-network",
+             "--request", "诊断官网，不要开启任何深度模式")["mode"] == "standard"
+
+for mode in ("page", "standard", "deep"):
+    requests.clear()
+    wall = document("<p>Checking your browser.</p><p>This can take several seconds.</p>", js)
+    fixtures[base] = (200, wall.replace("Reading lamps", "Just a moment"), {})
+    r = audit("wall-" + mode, "--url", base, "--mode", mode, "--allow-network")
+    assert len(requests) == 1 and not r["readable"] and r["score"] is None
+requests.clear()
+fixtures[base] = (200, document('<a href="/privacy">Privacy</a><a href="/terms">Terms</a>'), {})
+fixtures[base + "privacy"] = (200, '<html><head><title>Sign in</title></head><body>'
+                             '<h1>Sign in to your account</h1><form><input type="password"></form></body></html>', {})
+r = audit("login-form", "--mode", "deep", "--url", base, "--allow-network", "--check-trust")
+assert check(r, "privacy")["state"] == "待核" and requests[-1][0] == base + "privacy"
+
+for i, ref in enumerate(("?q=do-not-export", "guide.html?q=do-not-export")):
+    name = f"relative-{i}"
+    fixtures[base] = (200, document("Which lamp? Use a desk lamp.", f'<link rel="canonical" href="{ref}">'), {})
+    r = audit(name, "--url", base, "--allow-network", "--cache-dir", out / name / "cache")
+    assert "Which lamp?" in str(r)
+    assert all("do-not-export" not in p.read_text() for p in (out / name).rglob("*.json"))
+
+fixtures[base] = (200, document(), {})
+first, second = sub + "?section=one", sub + "?section=two"
+fixtures[first], fixtures[second] = (200, document(), {}), (404, "", {})
+r = audit("two-links", "--url", base, "--mode", "deep", "--allow-network",
+          "--subdomain", first, "--subdomain", second)
+requests.clear()
+for i, (links, expected) in enumerate([([second, first], [404, 200]), ([second], [404]), ([], [200, 404])]):
+    r = audit(f"link-replay-{i}", "--work", out / "two-links/work", "--mode", "deep",
+              *(arg for link in links for arg in ("--subdomain", link)))
+    assert [c["value"]["状态"] for c in r["checks"] if c["key"] == "subdomain"] == expected
+    assert not requests and "?section=" not in str(r)
+
+for i, probes in enumerate((legacy_bots["probes"][:1], legacy_bots["probes"][:-1],
+                            legacy_bots["probes"][:-1] + legacy_bots["probes"][:1])):
+    name = f"partial-batch-{i}"
+    (out / name).mkdir()
+    for part in work.glob("*.json"):
+        if part.name not in ("access.json", "bots.json"):
+            save(name + "/" + part.name, load(part))
+    save(name + "/bots.json", dict(legacy_bots, probes=probes))
+    r = audit(name + "-audit", "--work", out / name)
+    assert r["dimensions"]["platform"] is None and r["score"] == 34
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

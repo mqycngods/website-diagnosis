@@ -131,15 +131,22 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
 
     result["probes"].sort(key=lambda p: list(AI_CRAWLERS).index(p["bot"]))
 
+    result.update(summarize(result["probes"]))
+    return result
+
+
+def summarize(probes):
+    """Use the collector's scoring rules for both collection and historical verification."""
+    result = {"class_scores": {}}
     # 分类得分：每类 100 - 100*受阻占比；总分为检索0.5/传统0.35/训练0.15 加权
     by_class = {c: [] for c in BOT_CLASSES}
-    for p in result["probes"]:
+    for p in probes:
         by_class[p["class"]].append(p)
     for cls in BOT_CLASSES:
-        probes = by_class[cls]
-        if probes:
-            blocked = sum(1 for p in probes if p["blocked"])
-            result["class_scores"][cls] = max(0, round(100 * (1 - blocked / len(probes))))
+        group = by_class[cls]
+        if group:
+            blocked = sum(1 for p in group if p["blocked"])
+            result["class_scores"][cls] = max(0, round(100 * (1 - blocked / len(group))))
         else:
             result["class_scores"][cls] = None
 

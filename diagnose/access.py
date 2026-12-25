@@ -50,15 +50,29 @@ def public_url(url):
     return ""
 
 
-def public_data(value):
-    """Remove URL parameters from nested display fields after matching samples."""
+# A relative reference can be a bare file or just a query. Signals wrap the
+# original field under "value", and evidence rows identify it with "key".
+_URL_FIELD = re.compile(
+    r"(?:^|[:_])(?:urls?|href|src|image|canonical|location|sameAs|mainEntityOfPage|@id)$"
+    r"|地址$|空替代文本的图片|^(?:sampled|sampled_products|链接)$", re.I)
+_URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", re.I)
+
+
+def public_data(value, field=""):
+    """Redact structured references at serialization, after all comparisons."""
     if isinstance(value, dict):
-        return {key: public_data(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [public_data(item) for item in value]
-    if isinstance(value, str) and "?" in value:
-        return re.sub(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r"\1", value, flags=re.I)
-    return value
+        source = value.get("key") or field
+        return {key: public_data(item, source if key == "value" else key)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [public_data(item, field) for item in value]
+    if not isinstance(value, str) or "?" not in value:
+        return value
+    if _URL_FIELD.search(str(field)):
+        return value.partition("?")[0] or "（当前地址，已隐藏查询参数）"
+    if field in ("raw", "raw_preview", "__raw_preview", "html"):
+        return "（含查询参数的原始片段已省略）"
+    return _URL_IN_TEXT.sub(r"\1", value)
 
 
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
@@ -97,15 +111,41 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
         r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
     hint = instructions.search(title + " " + (independent or visible))
-    # Require independent text, not punctuation, a button or the rest of a prompt.
-    # A paragraph and a generic container with the same text must agree.
-    sentences = re.split(r"(?<=[.!?。！？])\s*", independent)
-    remaining = " ".join(s for s in sentences if not instructions.search(s))
-    remaining = re.sub(r"\b(?:continue|verify|retry|submit|proceed|please|waiting|captcha)\b",
-                       "", remaining, flags=re.I)
-    substantive = (len(re.findall(r"[^\W\d_]+", remaining)) >= 4
-                   or len(re.findall(r"[\u3400-\u9fff]", remaining)) >= 6)
+    # Count independent copy outside the verification region. Banners and forms
+    # can sit beside a genuine article; a heading alone cannot establish that.
+    for tag in doc.select("h1,h2,h3,h4,h5,h6,button,label,[role=dialog],"
+                          "[id*=challenge i],[class*=challenge i],[id*=captcha i],[class*=captcha i]"):
+        tag.decompose()
+    interstitial = re.compile(
+        r"\b(?:seconds?|moments?|waiting|redirect(?:ing|ed)?|verification|security check|"
+        r"security of|connection|checking|processing|processed|stay on|automatically|captcha|"
+        r"sign in|log in|login|credentials|authenticate|authentication)\b"
+        r"|稍候|稍等|等待|安全检查|验证|登录|跳转", re.I)
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
+    # A page-level instruction and its surrounding instructions form one region.
+    # Short ancillary copy in the same region isn't an independent document.
+    gate = (script and instructions.search(independent)) or (
+        login and re.search(r"sign[ -]?in|log[ -]?in|登录", title + " " + independent, re.I))
+    substantive = False
+    if doc.body and (hint or script or login):
+        visited = set()
+        for node in doc.body.strings:
+            block = node.find_parent(["p", "article", "section", "div", "main", "body"])
+            if block is None or id(block) in visited:
+                continue
+            visited.add(id(block))
+            text_block = block.get_text(" ", strip=True)
+            if gate and (instructions.search(text_block) or
+                         (not node.find_parent(["article", "section"]) and len(text_block) < 160)):
+                continue
+            for sentence in re.split(r"(?<=[.!?。！？])\s*", text_block):
+                if instructions.search(sentence) or interstitial.search(sentence):
+                    continue
+                if len(re.findall(r"[^\W\d_]+", sentence)) >= 4 or len(re.findall(r"[\u3400-\u9fff]", sentence)) >= 6:
+                    substantive = True
+                    break
+            if substantive:
+                break
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":
@@ -125,7 +165,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     elif location == "login" or "login" in destinations or (login and not substantive):
         flags.append("登录限制")
         state = "denied"
-    elif not substantive and (hint or (script and not independent)):
+    elif not substantive and (hint or script):
         state = "suspected"
     elif status in (401, 402, 403, 406, 451):
         state = "denied"
