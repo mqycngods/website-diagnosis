@@ -55,25 +55,45 @@
   });
 
   // 五维度均值
-  if (D.dimension_bars) { var db = D.dimension_bars; init("chart-dimension-bars", {
-    tooltip: { trigger: "axis", backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 },
-      confine: true, extraCssText: "max-width:340px;white-space:normal;line-height:1.6;",
-      formatter: function (ps) {
-        var i = ps[0].dataIndex;
-        var h = "<div style='font-weight:600;margin-bottom:4px'>" + db.labels[i] +
-                " <span style='color:#7d7466;font-weight:400'>均值 " + db.values[i] + " / 满分 " + db.maxima[i] + "</span></div>";
-        if (db.descs && db.descs[i])   h += "<div style='margin-bottom:4px'><b>含义</b>：" + db.descs[i] + "</div>";
-        if (db.examples && db.examples[i]) h += "<div style='margin-bottom:4px'><b>满分示例</b>：" + db.examples[i] + "</div>";
-        if (db.hints && db.hints[i])   h += "<div style='color:#c9552c'><b>改写方向</b>：" + db.hints[i] + "</div>";
-        return h;
-      } },
-    grid: { left: 10, right: 60, top: 18, bottom: 8, containLabel: true },
-    xAxis: { type: "category", data: db.labels, axisLabel: { color: C.muted, fontSize: 11, interval: 0 }, axisLine: { lineStyle: { color: C.line } }, axisTick: { alignWithLabel: true } },
-    yAxis: { type: "value", axisLabel: AXL, splitLine: SL },
-    series: [
-      { type: "bar", data: db.maxima, barWidth: "52%", barGap: "-100%", silent: true, itemStyle: { color: C.warm2, borderRadius: [3, 3, 0, 0] }, tooltip: { show: false }, z: 1 },
-      { type: "bar", data: db.values, barWidth: "52%", z: 2, itemStyle: { color: C.orange, borderRadius: [3, 3, 0, 0] }, label: { show: true, position: "top", fontSize: 11, color: C.ink2 } }
-    ] }); }
+  if (D.dimension_bars) {
+    var db = D.dimension_bars;
+    // 以图表容器为准。宽度变化时完整切换坐标轴，保留标签与数值的原始顺序。
+    function dimensionLayout(narrow) {
+      var category = { type: "category", data: db.labels, inverse: narrow,
+        axisLabel: { show: true, color: C.muted, fontSize: 11, interval: 0 },
+        axisLine: { show: true, lineStyle: { color: C.line } }, axisTick: { show: !narrow, alignWithLabel: true },
+        splitLine: { show: false } };
+      var value = { type: "value", inverse: false, axisLabel: { show: !narrow, color: C.muted, fontSize: 11 },
+        axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: !narrow, lineStyle: SL.lineStyle } };
+      var corners = narrow ? [0, 3, 3, 0] : [3, 3, 0, 0];
+      return {
+        grid: narrow ? { left: 4, right: 34, top: 6, bottom: 6, containLabel: true }
+                     : { left: 10, right: 60, top: 18, bottom: 8, containLabel: true },
+        xAxis: narrow ? value : category,
+        yAxis: narrow ? category : value,
+        series: [
+          { type: "bar", data: db.maxima, barWidth: "52%", barGap: "-100%", silent: true, itemStyle: { color: C.warm2, borderRadius: corners }, tooltip: { show: false }, z: 1 },
+          { type: "bar", data: db.values, barWidth: "52%", z: 2, itemStyle: { color: C.orange, borderRadius: corners }, label: { show: true, position: narrow ? "right" : "top", fontSize: 11, color: C.ink2 } }
+        ]
+      };
+    }
+    init("chart-dimension-bars", {
+      baseOption: {
+        tooltip: { trigger: "axis", backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 },
+          confine: true, extraCssText: "max-width:340px;white-space:normal;line-height:1.6;",
+          formatter: function (ps) {
+            var i = ps[0].dataIndex;
+            var h = "<div style='font-weight:600;margin-bottom:4px'>" + db.labels[i] +
+                    " <span style='color:#7d7466;font-weight:400'>均值 " + db.values[i] + " / 满分 " + db.maxima[i] + "</span></div>";
+            if (db.descs && db.descs[i])   h += "<div style='margin-bottom:4px'><b>含义</b>：" + db.descs[i] + "</div>";
+            if (db.examples && db.examples[i]) h += "<div style='margin-bottom:4px'><b>满分示例</b>：" + db.examples[i] + "</div>";
+            if (db.hints && db.hints[i])   h += "<div style='color:#c9552c'><b>改写方向</b>：" + db.hints[i] + "</div>";
+            return h;
+          } }
+      },
+      media: [{ query: { maxWidth: 440 }, option: dimensionLayout(true) }, { option: dimensionLayout(false) }]
+    });
+  }
 
   var rt;
   window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { charts.forEach(function (c) { c.resize(); }); }, 120); });
