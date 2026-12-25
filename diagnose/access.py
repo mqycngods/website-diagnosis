@@ -279,6 +279,10 @@ def _layout(tag):
     """Return the exclusion reason and whether a text boundary survives."""
     if tag.name in {"script", "style", "noscript", "template"} or tag.has_attr("hidden"):
         return "hidden", False
+    # A native hidden input has no box, even when scanning a form before
+    # pruning its controls. It cannot break an inline word or sentence.
+    if tag.name == "input" and re.fullmatch("hidden", tag.get("type", ""), re.ASCII | re.I):
+        return "hidden", False
     reason, display = _style_layout(tag["style"]) if tag.has_attr("style") else (None, None)
     block = tag.name in _BLOCKS
     if display in _DISPLAY:

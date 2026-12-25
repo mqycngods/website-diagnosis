@@ -951,6 +951,40 @@ for name, content, stop in (
             assert result["score"] == 36
 assert not attempts
 
+# A native hidden input has no box. It cannot interrupt a sentence or
+# supply the missing verification signal, even before controls are removed.
+hidden_input = '<input type="hidden" value="unused">'
+split_note = f"This may {hidden_input}take a few seconds."
+for name, content, stop in (
+    ("delay", verify + split_note, True),
+    ("reverse", split_note + verify.replace("opacity:0", "visibility:hidden"), True),
+    ("word", verify + f'This may ta<input type="HiDdEn">{hidden_input}ke a few seconds.', True),
+    ("signal", verify.replace("Verify", "Ver" + hidden_input + "ify") + delay, True),
+    ("visible", verify + "This may <input>take a few seconds.", False),
+    ("value", f'<input type="hidden" value="Verify you are human">{delay}', False),
+    ("note-value", f'{verify}<input type="hidden" value="{delay}">', False),
+    ("article", verify + split_note + copy.replace("behind", "be" + hidden_input + "hind"), False),
+):
+    fixtures[base] = (200, f"<html><head><title>Guide</title></head><body><main><form>{content}</form></main></body></html>", {})
+    requests.clear()
+    key = "input-" + name
+    result = audit(key, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    if stop:
+        assert len(requests) == 1 and result["stopped"] and result["score"] is None
+        assert result["observations"][0]["visible_chars"] == len(delay)
+        assert [row["key"] for row in result["checks"]] == ["access"] and not result["legacy_blockers"]
+    elif name == "note-value":
+        assert result["observations"][0]["state"] == "unknown" and not result["stopped"]
+        assert result["observations"][0]["visible_chars"] == 0 and result["score"] is None
+    else:
+        assert result["readable"] and result["observations"][0]["state"] == "normal"
+        if name == "article":
+            assert " ".join(check(result, "intent")["value"]["可见正文节选"].split()) == lamp_text
+            blocks = load(out / key / "work/citability.json")["all_blocks"]
+            assert [(b["content"], b["word_count"], b["total_score"]) for b in blocks] == [(lamp_text, 20, 27)]
+            assert result["score"] == 36
+assert not attempts
+
 # An existing blocker is evidence of that issue, not of complete coverage.
 for name, evidence, assessed, keys in (
     ("partial", {"word_count": 6}, False, {"thin_content"}),
