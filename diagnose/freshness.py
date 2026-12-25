@@ -16,6 +16,13 @@ TIERS = ((int(_tiers_cfg[0]), "fresh"), (int(_tiers_cfg[1]), "aging"),
          (int(_tiers_cfg[2]), "stale"))
 
 
+def age_tier(age: int) -> str:
+    """Apply the collection thresholds to the recorded age, not the replay date."""
+    if age < -1:
+        return "future-dated"
+    return next((tier for limit, tier in TIERS if age < limit), "very-stale")
+
+
 def _parse_date(raw: str):
     if not raw:
         return None
@@ -109,10 +116,7 @@ def extract_freshness(structured_data, soup, headers) -> dict:
             continue
         age = (datetime.now(timezone.utc) - dt).days
         result.update({"best_date": str(raw), "age_days": age, "source": source})
-        if age < -1:
-            result["tier"] = "future-dated"
-        else:
-            result["tier"] = next((t for limit, t in TIERS if age < limit), "very-stale")
+        result["tier"] = age_tier(age)
         break
     return result
 

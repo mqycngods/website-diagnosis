@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
+
+from .context import page_key
 
 ARTICLE_PATH = re.compile(
     r"/(blogs?|news|articles?|press|insights?|guides?|resources?|posts?)/[^/]+"
@@ -30,6 +32,8 @@ def _pick_by_pattern(internal_links, pattern, list_page_names, limit):
         p = urlparse(url)
         if p.scheme not in ("http", "https"):
             continue
+        if isinstance(link, dict) and link.get("has_query") and not p.query:
+            continue
         path = p.path.lower()
         if path.endswith(SKIP_EXT) or not pattern.search(path):
             continue
@@ -37,11 +41,11 @@ def _pick_by_pattern(internal_links, pattern, list_page_names, limit):
         segs = [s for s in path.split("/") if s]
         if len(segs) >= 2 and segs[-1] in list_page_names:
             continue
-        clean = f"{p.scheme}://{p.netloc}{p.path}".rstrip("/")
-        if clean in seen:
+        key = page_key(url)
+        if key in seen:
             continue
-        seen.add(clean)
-        candidates.append(clean)
+        seen.add(key)
+        candidates.append(urldefrag(url).url)
     if len(candidates) <= limit:
         return candidates
     # 均匀取样：首尾都保留，避免只拿到最新或最旧

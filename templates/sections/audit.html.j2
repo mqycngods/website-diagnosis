@@ -1,0 +1,69 @@
+{% if standalone %}
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ audit.label }}技术诊断 · {{ audit.url or '本地 HTML' }}</title>
+<style>body{margin:0;background:#ebe6da;font:16px/1.7 system-ui,sans-serif;color:#27231f}main{max-width:960px;margin:auto;padding:4vw}</style>
+</head><body><main>
+{% endif %}
+<style>
+.audit{border:1px solid #ded6c8;border-radius:15px;background:#fffdf8;overflow-wrap:anywhere;margin-bottom:28px}
+.audit header{background:#25211e;color:#fffdf8;padding:24px;border-radius:14px 14px 0 0}
+.audit h2{font:400 clamp(22px,3vw,30px)/1.4 Georgia,serif;margin:5px 0 8px}
+.audit small{color:#f5af80;letter-spacing:.1em}
+.audit h3{font-size:17px;margin:0 0 6px}
+.audit p{margin:5px 0}.audit article{padding:18px 24px;border-top:1px solid #ded6c8}
+.audit .note{color:#62594f;font-size:14px}.audit summary{cursor:pointer;font-weight:600}
+.audit .sample{display:grid;grid-template-columns:1fr 1fr 1fr;gap:3px 14px;font-size:14px;border-top:1px solid #e7dfd1;padding:10px 0}
+.audit .detail{grid-column:1/-1;font-size:13px;color:#62594f}
+.audit .badge{font-size:13px;color:#894624;background:#f5e6d7;padding:3px 8px;border-radius:5px;float:right}
+.audit pre{white-space:pre-wrap;word-break:break-word;background:#f6f1e8;padding:12px;border-radius:6px;font:13px/1.65 ui-monospace,monospace}
+@media(max-width:640px){.audit article,.audit header{padding:16px}.audit .sample{grid-template-columns:1fr 1fr}.audit .sample strong{grid-column:1/-1}.audit .badge{float:none;display:inline-block;margin-bottom:5px}}
+</style>
+<section class="audit" id="audit">
+<header>
+<small>{{ audit.label }}技术诊断 · {{ audit.observations|length }} 条响应记录</small>
+<h2>{{ audit.url or '本地 HTML · 未指定网址' }}</h2>
+{% if not audit.readable and audit.readable_pages %}入口页未评分，已单独检查 {{ audit.readable_pages }} 个可读样本。
+{% elif not audit.readable %}整页正文无法核实，未评分。
+{% elif audit.score is none %}仅列样本证据，未计算站点评分。
+{% elif audit.score_scope == "dimension" %}单维得分 {{ audit.score }} / 100。{{ audit.score_note }}
+{% else %}站点评分 {{ audit.score }} / 100，补充检查不计分。
+{% endif %}
+</header>
+<article>
+<h3>访问与正文可读性</h3>
+<p>{{ audit.summary }}</p>
+<p class="note">模拟 UA 只说明本次请求得到了什么响应。平台爬虫的实际访问情况须查站方日志。可见字符数取自静态 HTML。</p>
+{% if audit.checks and audit.checks[0].key == 'access' %}
+<p>{{ audit.checks[0].action }}{{ audit.checks[0].verify }}</p>
+{% endif %}
+<details {% if not audit.readable or audit.observations|length <= 2 %}open{% endif %}>
+<summary>查看响应对照</summary>
+{% for item in audit.observations %}
+<div class="sample">
+<strong>{{ '模拟 · ' if item.simulated else '' }}{{ item.ua }} · {{ item.label }}</strong>
+<span>HTTP {{ item.status or '未测' }} · {{ item.bytes if item.bytes is not none else '未知' }} 字节</span>
+<span>可见字符 {{ item.visible_chars if item.visible_chars is not none else '未知' }}</span>
+<div class="detail">{% if item.sample %}样本 {{ item.sample }} · {% endif %}{{ item.url or '未指定网址' }}{% if item.is_target is defined %} · {{ '指定地址' if item.is_target else '其他样本' }}{% endif %} · {{ item.observed_at or '时间未记录' }}
+{% for name,value in item.headers.items() %} · {{ name }} = {{ value }}{% endfor %}
+{% for feature in item.features %} · {{ feature }}{% endfor %}</div>
+</div>
+{% endfor %}
+</details>
+</article>
+{% if not standalone %}<details class="audit-fold"><summary style="padding:18px 24px">展开页面证据与复核方法</summary>{% endif %}
+{% for row in audit.checks if row.key != 'access' %}
+<article>
+<span class="badge">{{ row.state }}</span><h3>{{ row.title }}</h3>
+<p class="note">{% if row.sample %}样本 {{ row.sample }} · {% endif %}{{ row.url or '本地样本' }} · {{ row.key }}</p>
+<details {% if row.state in ['待核','解析失败','不可达'] or row.key=='intent' %}open{% endif %}>
+<summary>原始值与复核方法</summary>
+<pre>{{ row.value|tojson(indent=2) }}</pre>
+<p>{{ row.action }}</p><p class="note">{{ row.verify }}</p>
+</details>
+</article>
+{% endfor %}
+{% if not standalone %}</details>{% endif %}
+</section>
+{% if standalone %}</main></body></html>{% endif %}

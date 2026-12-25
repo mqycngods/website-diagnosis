@@ -220,6 +220,12 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             f"robots.txt 声明层全禁（{len(robots_blocked_names)} 个爬虫 BLOCKED/BLOCKED_BY_WILDCARD），"
             f"UA 重放实测同样被拦：{'、'.join(blocked_retrieval)}——声明与实测双重断供",
             "deterministic"))
+    elif robots_disallow_all and not (_ok(bots) and bots.get("probes")):
+        blockers.append(_blocker(
+            "robots_disallow_all", "access", "robots.txt 声明限制",
+            f"robots.txt 对 {len(robots_blocked_names)} 个爬虫声明全禁，模拟访问未测",
+            "请核对站点的声明策略及访问日志，现有记录不足以判断实际可达性。",
+            "deterministic"))
     elif robots_disallow_all:
         # 声明全禁但实测放行：配置错误，政策收紧即断供
         blockers.append(_blocker(
@@ -227,8 +233,7 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             "robots.txt 全站 Disallow: /，声明层全禁（实测暂未生效）",
             f"robots.txt 对 {len(robots_blocked_names)} 个 AI/搜索爬虫声明全禁"
             f"（{'、'.join(robots_blocked_names[:4])}{' 等' if len(robots_blocked_names) > 4 else ''}），"
-            "UA 重放实测仍能抓取——爬虫当前忽略 robots 继续抓，"
-            "但配置意图与现状矛盾，一旦爬虫政策收紧，引用通路即刻断供",
+            "本批模拟 UA 可读取响应。平台爬虫的实际访问情况需核对站方日志。",
             "deterministic"))
     elif blocked_retrieval:
         blockers.append(_blocker(
@@ -241,8 +246,9 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
     if not fetch_failed:
 
         # ── ② 抓到了但读不出内容（no_ssr 命中时抑制：无 SSR 必然薄）──
-        if _fetch_ok(fetch) and not no_ssr:
-            wc = fetch.get("word_count") or 0
+        if (_fetch_ok(fetch) and not no_ssr and type(fetch.get("word_count")) is int
+                and fetch["word_count"] >= 0):
+            wc = fetch["word_count"]
             has_headings = bool(fetch.get("heading_structure")) or bool(fetch.get("h1_tags"))
             if wc < _THIN_WORDS:
                 blockers.append(_blocker(
@@ -250,7 +256,9 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
                     "首页正文极薄",
                     f"首页 word_count={wc}（阈值 <{_THIN_WORDS}），无实质正文可供引用",
                     "inferred"))
-            elif wc < _THIN_WORDS_WITH_NO_HEADINGS and not has_headings:
+            elif (wc < _THIN_WORDS_WITH_NO_HEADINGS and not has_headings
+                  and isinstance(fetch.get("heading_structure"), list)
+                  and isinstance(fetch.get("h1_tags"), list)):
                 blockers.append(_blocker(
                     "no_heading_structure", "readability", "抓到但读不出内容",
                     "首页正文薄且无任何标题层级",
@@ -290,15 +298,18 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             if _ok(articles):
                 pages += [p for p in (articles.get("pages") or []) if _fetch_ok(p)]
                 pages += [p for p in (articles.get("product_pages") or []) if _fetch_ok(p)]
-            if len(pages) >= _FRESHNESS_MIN_SAMPLES:
+            pages = [p for p in pages if isinstance(p.get("freshness"), dict)]
+            from .context import independent_pages
+            measured = len(independent_pages(pages))
+            if measured >= _FRESHNESS_MIN_SAMPLES:
                 def _has_date(p):
                     fr = p.get("freshness") or {}
                     return bool(fr.get("best_date") or fr.get("date_modified") or fr.get("date_published"))
                 if not any(_has_date(p) for p in pages):
                     blockers.append(_blocker(
                         "no_machine_readable_date", "freshness", "时效性准阻塞",
-                        "全站无机器可读日期",
-                        f"{len(pages)} 个采样页面均无 dateModified/<time>/Last-Modified",
+                        "已测样本均未检测到机器可读日期",
+                        f"{measured} 个采样页面均无 dateModified/<time>/Last-Modified",
                         "inferred"))
 
     # 按 key 去重（同 key 可能被直检与 issue 双路命中）

@@ -143,9 +143,8 @@ def _apply_robots_cap(bots: dict, robots: dict) -> dict:
             bots["robots_cap_reason"] = (
                 f"robots.txt 对 {len(blocked_names)} 个爬虫声明全禁"
                 f"（{'、'.join(blocked_names[:4])}{' 等' if len(blocked_names) > 4 else ''}）。"
-                "UA 重放实测虽全部可达，但配置意图与现状矛盾——爬虫当前忽略 robots 继续抓，"
-                "一旦其政策收紧，可达性将即刻归零。实测分由 100 封顶至 60，"
-                "修复 robots.txt 后自动恢复。")
+                f"本批模拟 UA 对照得分为 {score}，按声明封顶至 60。"
+                "请对照站点策略和访问日志，核实平台实际访问情况。")
     return bots
 
 
@@ -433,9 +432,11 @@ def analyze(fetch_page: dict, articles: dict, pages_audit: dict,
     # P0 阻塞判定（规则同源的唯一来源：报告横幅/执行清单/评分对齐都消费它）
     try:
         from .blockers import compute_p0_blockers
+        from .context import date_samples, dated_page
+        samples = date_samples(articles, fetch_page.get("url") or url or "", fetch_page.get("query_sample"))
         out["p0_blockers"] = compute_p0_blockers(
-            fetch=fetch_page, bots=bots or {}, schema=schema,
-            issues=issues, articles=articles, robots=robots)
+            fetch=dated_page(fetch_page), bots=bots or {}, schema=schema,
+            issues=issues, articles={"pages": samples}, robots=robots)
     except Exception as e:
         out["p0_blockers"] = _err(f"阻塞判定失败：{e}")
 

@@ -35,7 +35,29 @@
   {% if cit.all_blocks %}
   {# 单表按分数排序，标注可引用阈值线 #}
   {% set sorted_blocks = cit.all_blocks | sort(attribute="total_score", reverse=true) %}
-  <div class="card">
+  <style>
+    #ai-citability .citations .preview {
+      display:block;white-space:normal;overflow-wrap:anywhere;cursor:text;
+    }
+    @media (max-width:760px) {
+      #ai-citability .citations > header {flex-wrap:wrap;gap:8px;padding:14px}
+      #ai-citability .citations table,
+      #ai-citability .citations thead,
+      #ai-citability .citations tbody {display:block}
+      #ai-citability .citations colgroup {display:none}
+      #ai-citability .citations tr {
+        display:grid;grid-template-columns:24px minmax(0,1fr) 36px 36px 36px 60px;
+        align-items:center;border-bottom:1px solid var(--line);
+      }
+      #ai-citability .citations tr > * {padding:6px 3px;min-width:0;border:0;text-align:center}
+      #ai-citability .citations tr > :nth-child(3) {
+        grid-area:2 / 1 / 3 / -1;text-align:left;padding:4px 12px 10px;
+      }
+      #ai-citability .citations .preview {font-size:14px;line-height:1.6}
+      #ai-citability .citations .hint-link {padding:7px 10px}
+    }
+  </style>
+  <div class="card citations">
     <header><h3>全部段落可引用性评分（按分数排序）</h3><span class="status info">{{ n_blocks }} 段 · ≥50 分为可引用候选</span></header>
     <table class="data" style="table-layout:fixed">
       <colgroup><col style="width:34px"><col style="width:20%"><col><col style="width:46px"><col style="width:46px"><col style="width:44px"><col style="width:72px"></colgroup>
@@ -43,7 +65,7 @@
       <tbody>
         {% for b in sorted_blocks %}
         <tr{% if loop.index > 1 and sorted_blocks[loop.index - 2].total_score >= 50 and b.total_score < 50 %} style="border-top:2px dashed var(--line-strong)"{% endif %}>
-            <td>{{ loop.index }}</td><td><span class="ellipsis" title="{{ b.heading }}">{{ b.heading }}</span></td><td><span class="ellipsis" title="{{ b.content or b.preview }}">{{ b.preview }}</span></td>
+            <td>{{ loop.index }}</td><td><span class="ellipsis" title="{{ b.heading }}">{{ b.heading }}</span></td><td><span class="preview" title="{{ b.content or b.preview }}">{{ b.preview }}</span></td>
             <td>{{ b.word_count }}</td><td><b>{{ b.total_score }}</b></td>
             <td><span class="status {{ 'good' if b.grade in ('A','B') else 'warn' if b.grade == 'C' else 'bad' }}">{{ b.grade }}</span></td>
             <td style="font-size:12px;color:var(--ink2);line-height:1.5">{% if b.agent_hint %}<a class="hint-link" data-hint="{{ b.agent_hint | e }}">示例</a>{% else %}<span style="color:var(--muted)">—</span>{% endif %}</td></tr>
@@ -51,7 +73,7 @@
       </tbody>
     </table>
     <div class="pad" style="border-top:1px solid var(--line-soft);font-size:12px;color:var(--muted)">
-      虚线以上为可引用候选（≥50 分），以下为改写目标。「优化方向」列的「示例」链接为 agent 针对该段原文写的具体改写建议，hover 查看全文；各维度含义见上方柱状图 hover。
+      满 50 分的段落为可引用候选。轻触「示例」或将鼠标移到上面，可查看该段的改写建议。
     </div>
   </div>
   {% endif %}

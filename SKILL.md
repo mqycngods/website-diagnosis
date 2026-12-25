@@ -1,9 +1,17 @@
 ---
 name: site-diagnosis-zh
-description: 中文官网 GEO 优化报告生成器。输入一个 URL，产出一份带图表的单文件中文 HTML 客户交付报告。诊断 AI 可引用性、爬虫可达性、Schema、品牌实体、技术基础，由 agent 完成评分与中文撰写，脚本完成确定性采集、报告数据构建与渲染。适用于 Claude Code、Codex 及任意能执行 Python 与读写文件的 agent 环境。
+description: 官网技术诊断、单页 SEO、反爬挑战、AI 可爬性和深度站审。输入一个 URL，产出一份带图表的单文件中文 HTML 客户交付报告。诊断 AI 可引用性、爬虫可达性、Schema、品牌实体、技术基础，由 agent 完成评分与中文撰写，脚本完成确定性采集、报告数据构建与渲染。适用于 Claude Code、Codex 及任意能执行 Python 与读写文件的 agent 环境。
 ---
 
 # GEO Diagnosis Skill（site-diagnosis-zh）
+
+## 先确定范围
+
+默认用 `python report.py audit --work work --out result` 复用已有采集。单页用 `--mode page` 或 `--html page.html`，深度检查用 `--mode deep`。用户明确提供的搜索意图用 `--intent`，组织官网用 `--organization-url`。不要从本地文件名猜页型或网址。参数、授权范围和离线响应格式见 [README](README.md)。
+
+先查响应记录，验证、限流或拒绝即停，不跟随验证页或切换身份。没有可核实正文时只给访问证据和同条件复测方法。模拟 UA 与平台实际访问分开，不能据此建议仅凭 UA 放行。搜索意图、事实差异和实体归属都要人工核对。附加证据不重复计入已有发现或分数。
+
+下面的采集和补采流程仅用于已获授权的站级任务。单页、已有材料和离线任务在指定范围完成后直接交付。旧命令 collect 包含 UA 模拟，需事先获准。站外品牌查询另加 `--allow-brand-lookup`，不得自动开启。性能只读已有授权结果。
 
 ## Purpose
 
@@ -16,7 +24,7 @@ description: 中文官网 GEO 优化报告生成器。输入一个 URL，产出�
 
 ## Input
 
-- **必需**：目标 URL（http/https）
+- **站级在线采集**需确认公开目标 URL（http/https）
 - **可选**：品牌名（不填则从域名推断）
 
 ## Architecture（双脑结构，先懂再用）
@@ -121,10 +129,10 @@ python report.py collect <url> --out "$RUN_DIR/work/"
 | `bots.json` | AI 爬虫 UA 重放实测（谁被拦/被放行/被收费） |
 | `citability.json` | 正文段落可引用性逐段评分 + 页面均分 |
 | `schema.json` | JSON-LD 清单（Present/Broken/Missing/NotSampled 四态）+ sameAs 链接 |
-| `brand.json` | 品牌站外实体（Wikipedia/Wikidata API 验证） |
+| `brand.json` | 获准后查询品牌站外实体（Wikipedia/Wikidata API） |
 | `technical.json` | 安全头矩阵 + HTTPS + llms.txt |
 | `articles.json` | 抽样文章页（新鲜度与 Article/Person schema 是文章级信号） |
-| `pages.json` | 功能页发现（Support/FAQ/Contact/About/Warranty，含 `/blogs/faq` 类非标准路径）：`found` 为真实抓到、`missing` 为未发布——agent 只诊断 `found`，对 `missing` 写建设性建议，不虚构 URL。功能页同时进入 signals/issues 管线（覆盖 H1/meta/canonical 等页面级规则）。**注意两个例外**：① FAQ —— 若 `schema.json` 显示 FAQPage 已 Present（内嵌在博客/产品页），则「缺独立 FAQ 页」不构成 GEO finding；② Contact —— 若 Organization 已配置 `contactPoint` 或首页/页脚/About 页正文有可见联系方式，则「缺独立 Contact 页」不构成 GEO finding |
+| `pages.json` | 功能页发现（Support/FAQ/Contact/About/Warranty，含 `/blogs/faq` 类非标准路径）：`found` 为真实抓到、`missing` 表示本次未确认可达——agent 只诊断 `found`，对 `missing` 写建设性建议，不虚构 URL。功能页同时进入 signals/issues 管线（覆盖 H1/meta/canonical 等页面级规则）。**注意两个例外**：① FAQ —— 若 `schema.json` 显示 FAQPage 已 Present（内嵌在博客/产品页），则「缺独立 FAQ 页」不构成 GEO finding；② Contact —— 若 Organization 已配置 `contactPoint` 或首页/页脚/About 页正文有可见联系方式，则「缺独立 Contact 页」不构成 GEO finding |
 | `signals.json` | 纯事实信号（meta/author/entity/content，value+location+raw 契约） |
 | `issues.json` | checks 规则引擎产出：每条带稳定规则 ID（GEO-XXX-NNN）+ 结构化证据 |
 

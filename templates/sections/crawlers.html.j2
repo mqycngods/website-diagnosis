@@ -1,19 +1,19 @@
 {% import "sections/_macros.html.j2" as m %}
 <section class="section" id="crawler-access">
-  {% set bots = report.bots %}
-  {{ m.sub_head("AI 爬虫可达性", "以真实 UA 重放实测每个爬虫收到的响应（非 robots.txt 推断），并对照 robots.txt 声明策略。涵盖 crawler 可达性、robots.txt、crawlability。",
-      bots.verdict_zh or bots.verdict or "未测量",
-      "good" if bots.verdict in ("OPEN","HEALTHY_PUBLISHER") else "warn" if bots.verdict == "PARTIALLY_BLOCKED" else "bad" if bots.verdict else "none") }}
+  {% set bots = {} if report.bots.error or report.bots.verdict == "INCONCLUSIVE" else report.bots %}
+  {{ m.sub_head("AI 爬虫可达性", "对照模拟 UA 的响应与 robots.txt 声明。平台爬虫的实际访问需查站方日志。",
+      "声明限制" if bots.robots_cap_applied else bots.verdict_zh or bots.verdict or "未测量",
+      "warn" if bots.robots_cap_applied else "good" if bots.verdict in ("OPEN","HEALTHY_PUBLISHER") else "warn" if bots.verdict == "PARTIALLY_BLOCKED" else "bad" if bots.verdict else "none") }}
 
   {% if not bots.probes %}
-    {{ m.not_measured("爬虫可达性", "python report.py collect <url>（bots）") }}
+    <div class="chart-fallback"><b>未测量 · 爬虫可达性</b> 缺少完整模拟对照，未计分。请先核对访问记录及授权范围。</div>
   {% else %}
   {% set n_blocked = bots.probes | selectattr("blocked") | list | length %}
   {% set n_payment = bots.probes | selectattr("payment_required") | list | length %}
-  <div class="bigflag {{ 'good' if bots.verdict in ('OPEN','HEALTHY_PUBLISHER') else 'bad' }}">
-    <h3>整体态势：{{ bots.verdict_zh or bots.verdict }}{% if bots.overall_score is not none %} · {{ bots.overall_score }}/100{% endif %}</h3>
+  <div class="bigflag {{ 'warn' if bots.robots_cap_applied else 'good' if bots.verdict in ('OPEN','HEALTHY_PUBLISHER') else 'bad' }}">
+    <h3>{{ 'robots.txt 限制访问' if bots.robots_cap_applied else '整体态势：' ~ (bots.verdict_zh or bots.verdict) }}{% if bots.overall_score is not none %} · {{ bots.overall_score }}/100{% endif %}</h3>
     <p>
-      实测 {{ bots.probes | length }} 个爬虫，{{ n_blocked }} 个受阻。
+      模拟 {{ bots.probes | length }} 个 UA，{{ n_blocked }} 个受阻。
       {% if bots.wafs_detected %}WAF/CDN：{{ bots.wafs_detected | map(attribute="product") | join("、") }}。{% endif %}
       {% if bots.verdict == "HEALTHY_PUBLISHER" %}拦训练、放检索属健康出版方姿态，不计为问题。{% endif %}
     </p>
@@ -21,7 +21,7 @@
 
   {% if bots.robots_cap_applied %}
   <div class="chart-fallback" style="border-left:4px solid var(--red);background:var(--red-bg);margin-bottom:16px">
-    <b style="color:var(--red)">⚠️ 声明层与实测层矛盾：</b>{{ bots.robots_cap_reason }}
+    <b style="color:var(--red)">评分封顶说明 </b>{{ bots.robots_cap_reason }}
   </div>
   {% endif %}
 
@@ -30,7 +30,7 @@
   <details class="code-fold" style="border:1px solid var(--line);border-radius:var(--r-md);background:var(--white);overflow:hidden">
     <summary style="cursor:pointer;user-select:none;list-style:none;display:flex;align-items:center;gap:10px;padding:14px 20px;background:var(--warm);font-size:13px;color:var(--muted)">
       <span class="fold-icon" style="display:inline-block;transition:transform .15s;font-size:10px">▶</span>
-      <span class="fold-label"><b style="color:var(--ink)">{{ bots.probes | length }}/{{ bots.probes | length }} 全部可达</b> · 逐爬虫实测明细（点击展开）</span>
+      <span class="fold-label"><b style="color:var(--ink)">{{ bots.probes | length }}/{{ bots.probes | length }} {{ '模拟请求可达' if bots.robots_cap_applied else '全部可达' }}</b> · 逐爬虫实测明细（点击展开）</span>
     </summary>
     <table class="data">
       <thead><tr><th>爬虫</th><th>类别</th><th>HTTP</th><th>相似度</th><th>实测状态</th><th>robots 声明</th></tr></thead>
