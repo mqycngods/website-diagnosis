@@ -161,8 +161,7 @@ def _separate_controls(body):
         if (region.select_one('input[type="password"]')
                 or _INSTRUCTIONS.search(visible_text(region))):
             local = True
-        # A removed form still separates text on its two sides.
-        region.replace_with(Tag(name="br"))
+        remove_control(region)
     return local
 
 
@@ -205,7 +204,7 @@ def _declarations(style):
     yield "".join(parts)
 
 
-def _style_hiding_property(style):
+def _style_layout(style):
     """Resolve supported display, visibility and opacity values independently."""
     rules = {}
     for declaration in _declarations(style):
@@ -228,25 +227,51 @@ def _style_hiding_property(style):
         else:
             continue
         if bang or name not in rules or not rules[name][0]:
-            rules[name] = (bool(bang), hidden)
+            rules[name] = (bool(bang), hidden, value)
     # A transparent element can still identify a form, but a non-rendered
     # subtree cannot. Prefer the stronger reason if both are present.
-    return next((key for key in ("display", "visibility", "opacity")
-                 if key in rules and rules[key][1]), None)
+    reason = next((key for key in ("display", "visibility", "opacity")
+                   if key in rules and rules[key][1]), None)
+    return reason, rules["display"][2] if "display" in rules else None
 
 
-def _hidden_reason(tag):
-    # aria-hidden affects the accessibility tree, not visual presentation.
+def _layout(tag):
+    """Return the exclusion reason and whether a text boundary survives."""
     if tag.name in {"script", "style", "noscript", "template"} or tag.has_attr("hidden"):
-        return "hidden"
-    return _style_hiding_property(tag["style"]) if tag.has_attr("style") else None
+        return "hidden", False
+    reason, display = _style_layout(tag["style"]) if tag.has_attr("style") else (None, None)
+    block = tag.name in _BLOCKS
+    if display in _DISPLAY:
+        block = not display.startswith(("inline", "-webkit-inline", "ruby")) and display != "contents"
+    return reason, block and reason in (None, "opacity")
+
+
+def _separates_text(tag):
+    """An inline wrapper can contain a block. Only inspect rendered descendants."""
+    stack = [tag]
+    while stack:
+        node = stack.pop()
+        reason, block = _layout(node)
+        if block:
+            return True
+        if reason in (None, "opacity"):
+            stack.extend(child for child in node.contents if isinstance(child, Tag))
+    return False
+
+
+def remove_control(tag):
+    """Discard the label, retaining the same boundary as visible_text."""
+    if _separates_text(tag):
+        tag.replace_with(Tag(name="br"))
+    else:
+        tag.decompose()
 
 
 def remove_hidden(root):
-    """Prune hidden subtrees on a private DOM before extracting visible text."""
-    for tag in root.find_all(_hidden_reason):
-        if tag.parent is not None:
-            tag.decompose()
+    """Keep a transparent block's layout without retaining its text."""
+    for tag in root.find_all(True):
+        if tag.parent is not None and _layout(tag)[0]:
+            remove_control(tag)
 
 
 def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
@@ -261,12 +286,13 @@ def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
         if node is not None:
             if not isinstance(node, Tag):
                 continue
-            reason = _hidden_reason(node)
+            reason, boundary = _layout(node)
             if reason and not (include_transparent and reason == "opacity"):
+                if _separates_text(node):
+                    stack.append(None)
                 continue
             # A nested citation block is measured separately. Keep its boundary.
             if node is root or node.name not in skip_blocks:
-                boundary = node.name in _BLOCKS
                 if boundary:
                     stack.append(None)  # flush on exit as well as entry
                 stack.extend(reversed(node.contents))
@@ -308,11 +334,14 @@ def _content_blocks(body, *, local, gate, login):
 def _transparent_verification(body):
     """Read only a form signal. Never return invisible copy as evidence text."""
     for form in body.find_all("form"):
-        reasons = {_hidden_reason(node) for node in (form, *form.parents)}
-        if reasons - {None} == {"opacity"}:
-            label = " ".join(_copy_blocks(form, include_transparent=True))
-            if _INSTRUCTIONS.search(label):
-                return True
+        reasons = {_layout(node)[0] for node in (form, *form.parents)}
+        if reasons - {None, "opacity"}:
+            continue
+        # The label may also be transparent inside a visible form. Recover
+        # only opacity-excluded runs, never hidden or display:none content.
+        label = " ".join(_copy_blocks(form, include_transparent=True))
+        if _INSTRUCTIONS.search(label) and ("opacity" in reasons or label != visible_text(form)):
+            return True
     return False
 
 

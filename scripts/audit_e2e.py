@@ -815,6 +815,40 @@ for i, (tag, text, expected) in enumerate((
         assert result["stopped"] and result["score"] is None and len(requests) == 1
         assert [entry["key"] for entry in result["checks"]] == ["access"]
 assert not attempts
+
+fixtures.clear()
+
+# Transparency hides ink while a block still separates the text on either side.
+# A form label can also be transparent inside an otherwise visible form.
+label = "Ver<b>ify</b> you are human"
+for kind, control in (
+    ("ancestor", f'<div style="opacity:0"><form>{label}</form></div>'),
+    ("form", f'<form style="opacity:0">{label}</form>'),
+    ("child", f'<form><span style="opacity:0">{label}</span></form>'),
+    ("nested", f'<form><em><b style="opacity:0">{label}</b></em></form>'),
+):
+    for i, gap in enumerate((control, control + " ")):
+        for category, left, right in (
+            ("gate", "This may take a few seconds.", "It may take a few seconds."),
+            ("steps", "Place the reading lamp just behind your left shoulder.",
+             "Turn the shade toward the book to avoid glare while reading."),
+        ):
+            name = f"layout-{kind}-{i}-{category}"
+            body = left.replace("lamp", 'la<span style="opacity:0">skip</span>mp') + gap + right
+            fixtures[base] = (200, f"<html><head><title>Guide</title></head><body><main>{body}</main></body></html>", {})
+            requests.clear()
+            result = audit(name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+            text = left + " " + right
+            assert result["observations"][0]["visible_chars"] == len(text)
+            if category == "gate":
+                assert result["stopped"] and result["score"] is None and len(requests) == 1
+                assert [entry["key"] for entry in result["checks"]] == ["access"]
+            else:
+                assert result["readable"] and result["score"] == 36
+                assert check(result, "intent")["value"]["可见正文节选"].replace("\n", " ") == text
+                blocks = load(out / name / "work/citability.json")["all_blocks"]
+                assert [(b["content"], b["word_count"], b["total_score"]) for b in blocks] == [(text, 20, 27)]
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

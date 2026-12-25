@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import re
 
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup
 
-from .access import remove_hidden, visible_text
+from .access import remove_control, remove_hidden, visible_text
 from .config import cfg
 from .http_utils import get, is_challenge_page
 
@@ -97,10 +97,10 @@ def _iter_blocks(soup):
     """
     # Filter the whole subtree first, including inline children and hidden ancestors.
     remove_hidden(soup)
-    # A visible block boundary survives removal of its UI text. Hidden
-    # controls were pruned first, so they cannot split an inline word.
+    # Match the block boundaries used by access checks and excerpts.
     for el in soup.find_all(["br", "nav", "footer", "header", "aside", "form"]):
-        el.replace_with(NavigableString("\n"))
+        if el.parent is not None:
+            remove_control(el)
     for el in soup.find_all(["button", "select", "svg"]):
         el.decompose()
     for el in soup.find_all(_BLOCK_TAGS):
