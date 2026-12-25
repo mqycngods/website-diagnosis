@@ -582,6 +582,51 @@ for i, (text, flags) in enumerate((("官网", []), ("官网诊断，某些栏目
                                    ("指定官网网址", ["--mode", "standard"]))):
     audit(f"unresolved-{i}", "--url", base, "--allow-network", "--request", text, *flags, reject=True)
 assert not requests and not attempts
+
+# A URL narrows a grant. It cannot override a hold elsewhere in the request.
+for i, text in enumerate(("仅供参考，检查给定链接", "检查这个页面，等我确认后再访问",
+                          "诊断官网，暂停采集", "检查该网址，范围待定")):
+    requests.clear()
+    audit(f"pending-{i}", "--url", base, "--allow-network", "--request", text, reject=True)
+    assert not requests
+
+for i, (title, control) in enumerate((
+    ("Just a moment", "<aside>Verify you are human</aside>"),
+    ("Sign in", '<form><input type="password"></form>'),
+)):
+    for j, copy in enumerate(("Your browser needs cookies enabled.", "Adjust the shade")):
+        for k, blocks in enumerate(((control, copy), (copy, control))):
+            body = "".join(f"<section>{block}</section>" for block in blocks)
+            fixtures[base] = (200, f"<html><head><title>{title}</title>{js}</head>"
+                              f"<body><main>{body}</main></body></html>", {})
+            requests.clear()
+            result = audit(f"order-{i}-{j}-{k}", "--url", base, "--allow-network", "--probe-bots")
+            if j:
+                assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == copy
+            else:
+                assert len(requests) == 1 and result["stopped"] and result["score"] is None
+
+fixtures[base] = (200, document("A guide to reading lights."), {})
+for i, rules in enumerate(("User-agent: *\nDisallow: /  # whole site",
+                           "User-Agent: gptbot\nUser-agent: Example\nDisallow: /",
+                           "User-agent: *\nDisallow: # empty",
+                           "User-agent: *\nDisallow: /\nAllow: /Guide/")):
+    fixtures[base + "robots.txt"] = (200, rules, {})
+    name = f"declaration-{i}"
+    result = audit(name, "--url", base, "--allow-network", "--probe-bots")
+    assert result["dimensions"]["platform"] == (60 if i < 2 else 100)
+    folder = out / name / "work"
+    requests.clear()
+    assert audit(name + "-replay", "--work", folder)["dimensions"] == result["dimensions"]
+    ledger = load(folder / "access.json")
+    if i % 2:
+        next(x for x in ledger["observations"] if x["simulated"])["url"] = article
+    else:
+        next(x for x in ledger["observations"] if x["url"] == base + "robots.txt").update(
+            status=404, state="error", bytes=0)
+    save(name + "/work/access.json", ledger)
+    assert audit(name + "-conflict", "--work", folder)["dimensions"]["platform"] is None
+    assert not requests and not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

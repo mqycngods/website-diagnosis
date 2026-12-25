@@ -72,38 +72,45 @@ def parse_declarations(content):
     """Parse stored or fresh declarations without fetching sitemap URLs."""
     statuses, sitemaps = {}, []
     agent_rules = {}
-    current = None
-    for line in content.split("\n"):
-        line = line.strip()
-        low = line.lower()
-        if low.startswith("user-agent:"):
-            current = line.split(":", 1)[1].strip()
-            agent_rules.setdefault(current, [])
-        elif low.startswith("disallow:") and current:
-            agent_rules[current].append(("Disallow", line.split(":", 1)[1].strip()))
-        elif low.startswith("allow:") and current:
-            agent_rules[current].append(("Allow", line.split(":", 1)[1].strip()))
-        elif low.startswith("sitemap:"):
-            sm = line.split(":", 1)[1].strip()
-            sitemaps.append(sm if sm.startswith("http") else "http" + sm)
+    agents = []
+    has_rules = False
+    for line in content.splitlines():
+        field, sep, value = line.partition("#")[0].partition(":")
+        if not sep:
+            continue
+        field, value = field.strip().casefold(), value.strip()
+        if field == "user-agent" and value:
+            if has_rules:
+                agents = []
+                has_rules = False
+            name = value.casefold()
+            agents.append(name)
+            agent_rules.setdefault(name, [])
+        elif field in ("allow", "disallow") and agents:
+            has_rules = True
+            if value:
+                for name in agents:
+                    agent_rules[name].append((field, value))
+        elif field == "sitemap" and value:
+            sitemaps.append(value)
 
     for crawler in AI_CRAWLERS:
-        if crawler in agent_rules:
-            rules = agent_rules[crawler]
-            if any(d == "Disallow" and p == "/" for d, p in rules):
-                statuses[crawler] = "BLOCKED"
-            elif any(d == "Disallow" and p for d, p in rules):
-                statuses[crawler] = "PARTIALLY_BLOCKED"
-            else:
-                statuses[crawler] = "ALLOWED"
-        elif "*" in agent_rules:
-            wild = agent_rules["*"]
-            if any(d == "Disallow" and p == "/" for d, p in wild):
-                statuses[crawler] = "BLOCKED_BY_WILDCARD"
-            else:
-                statuses[crawler] = "ALLOWED_BY_DEFAULT"
-        else:
+        name = crawler.casefold()
+        named = name in agent_rules
+        rules = agent_rules.get(name, agent_rules.get("*"))
+        if rules is None:
             statuses[crawler] = "NOT_MENTIONED"
+            continue
+        # Paths are case-sensitive. An Allow exception prevents a claim of
+        # blanket denial. This summary does not predict access to each URL.
+        allow = {path for field, path in rules if field == "allow"}
+        deny = {path for field, path in rules if field == "disallow"} - allow
+        if "/" in deny and not allow:
+            statuses[crawler] = "BLOCKED" if named else "BLOCKED_BY_WILDCARD"
+        elif deny:
+            statuses[crawler] = "PARTIALLY_BLOCKED"
+        else:
+            statuses[crawler] = "ALLOWED" if named else "ALLOWED_BY_DEFAULT"
     return statuses, sitemaps
 
 

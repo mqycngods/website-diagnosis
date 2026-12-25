@@ -220,6 +220,12 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             f"robots.txt 声明层全禁（{len(robots_blocked_names)} 个爬虫 BLOCKED/BLOCKED_BY_WILDCARD），"
             f"UA 重放实测同样被拦：{'、'.join(blocked_retrieval)}——声明与实测双重断供",
             "deterministic"))
+    elif robots_disallow_all and not (_ok(bots) and bots.get("probes")):
+        blockers.append(_blocker(
+            "robots_disallow_all", "access", "robots.txt 声明限制",
+            f"robots.txt 对 {len(robots_blocked_names)} 个爬虫声明全禁，模拟访问未测",
+            "请核对站点的声明策略及访问日志，现有记录不足以判断实际可达性。",
+            "deterministic"))
     elif robots_disallow_all:
         # 声明全禁但实测放行：配置错误，政策收紧即断供
         blockers.append(_blocker(
@@ -227,8 +233,7 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
             "robots.txt 全站 Disallow: /，声明层全禁（实测暂未生效）",
             f"robots.txt 对 {len(robots_blocked_names)} 个 AI/搜索爬虫声明全禁"
             f"（{'、'.join(robots_blocked_names[:4])}{' 等' if len(robots_blocked_names) > 4 else ''}），"
-            "UA 重放实测仍能抓取——爬虫当前忽略 robots 继续抓，"
-            "但配置意图与现状矛盾，一旦爬虫政策收紧，引用通路即刻断供",
+            "本批模拟 UA 可读取响应。平台爬虫的实际访问情况需核对站方日志。",
             "deterministic"))
     elif blocked_retrieval:
         blockers.append(_blocker(

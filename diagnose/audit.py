@@ -79,6 +79,24 @@ def _site_authorized(clauses):
     return requested
 
 
+# A reference to a single resource is not permission to act on it. Require
+# every remaining clause to describe the operation, its object or a grant.
+_PAGE_WORDS = re.compile(
+    rf"{_ACTION}|官网|网站|站点|范围|指定|给定|给出|提供|对应|内容|当前|本次|此处|"
+    r"只需(?:要)?|仅需(?:要)?|单独|限定|限于|进行|仅|只|请|对|做|看|限|为|至|的|"
+    r"已确认|可以|允许|授权|立即|联网|访问|采集|单个|"
+    r"\b(?:please|audit|check|inspect|this|the|only|review|online)\b|\s+", re.I)
+
+
+def _page_authorized(clauses):
+    for clause in clauses:
+        if re.search(r"[\u3400-\u9fff]", clause):
+            clause = re.sub(r"\s+", "", clause)
+        if _PAGE_WORDS.sub("", _PAGE_OBJECT.sub(" ", clause)):
+            return False
+    return True
+
+
 def mode_for(args):
     text = args.request.strip()
     negative = r"(?:不要|不用|无需|不必|禁止|别|不|勿|严禁|no\b|without\b|do not\b|don't\b)"
@@ -99,19 +117,26 @@ def mode_for(args):
             (args.check_trust, r"信任|条款|隐私|privacy|terms"),
             (args.mode == "deep" or re.search(deep, text, re.I), deep),
         )
+        capability = (r"(?:深度|深查|模拟|UA|爬虫|探针|探测|子域|子站|信任页|条款|隐私|"
+                      r"deep|bots?|user.agent|subdomain|privacy|terms)")
         for clause in denied:
             if any(enabled and re.search(pattern, clause, re.I) for enabled, pattern in limits):
                 raise ValueError("采集选项与明确限制冲突，未开始采集")
-            if (re.search(r"联网|访问|采集|抓取|网络|network|online|整站|全站|站点|官网", clause, re.I)
-                    or not any(re.search(pattern, clause, re.I) for _, pattern in limits)):
+            # Only a known capability can be declined independently. Do not
+            # discard unresolved instructions after a negated capability.
+            if not re.fullmatch(negative + r"(?:\s|做|开启|使用|任何|检查|模式|诊断|查)*"
+                                + capability + r"(?:\s|检查|模式|诊断|" + capability + r")*", clause, re.I):
                 raise ValueError("请求限制或未明确授权采集范围")
         if re.search(r"离线|offline", args.request, re.I):
             raise ValueError("请求限制联网，未开始采集")
     compact = re.sub(r"\s+", "", text)
-    if args.html or _PAGE_OBJECT.search(compact) or _PAGE_OBJECT.search(text):
+    single = _PAGE_OBJECT.search(compact) or _PAGE_OBJECT.search(text)
+    if args.allow_network and args.request:
+        authorized = _page_authorized(positive) if single else _site_authorized(positive)
+        if not authorized:
+            raise ValueError("请求中有待确认或不明确的范围，未开始采集")
+    if args.html or single:
         mode = "page"
-    elif args.allow_network and args.request and not _site_authorized(positive):
-        raise ValueError("联网范围不明确，请指定单页或站级模式")
     elif re.search(deep, text, re.I):
         if re.search(r"标准|standard\b|(?:仅|只)(?:做|查|检查|诊断)?(?:官网|站点|整站)", text, re.I):
             raise ValueError("标准和深度范围冲突")
@@ -214,7 +239,7 @@ def batch_observations(page, data):
     """Prefer direct entry evidence over an old ledger with redacted URLs."""
     saved = data.get("access", {}).get("observations")
     if not saved:
-        return old_observations(page, data.get("bots", {}))
+        return old_observations(page, {} if "access" in data else data.get("bots", {}))
     # Old fetch files may have headers but lack a per-response access record.
     # Do not infer identity from a display path shared by different queries.
     if not (page.get("headers") or page.get("html") or page.get("challenge_detected")
@@ -233,6 +258,60 @@ def batch_observations(page, data):
     row = saved[index]
     saved[index] = dict(row, is_target=True, headers={**row.get("headers", {}), **direct["headers"]})
     return saved
+
+
+def _same_target(data, bots):
+    """Require a matching browser baseline and probes when a ledger exists."""
+    url = data["fetch"].get("url")
+    if bots.get("url") and bots["url"] != url:
+        return False
+    if "access" not in data:
+        return True  # historical batches stored only comparisons
+    rows = data["access"].get("observations") or []
+    display = public_url(url)
+    if not display or not bots.get("url"):
+        return False
+
+    # is_target is set before redaction. Equal display paths alone cannot
+    # establish that two requests used the same query.
+    baseline = [o for o in rows if o.get("simulated") is False and o.get("is_target") is True]
+    if len(baseline) != 1 or baseline[0] != data["fetch"].get("access") or baseline[0].get("status") != 200:
+        return False
+    for row in rows:
+        if row.get("simulated") or row is baseline[0]:
+            if (row.get("url") != display or row.get("is_target") is not True
+                    or row.get("state") != "normal" or type(row.get("bytes")) is not int
+                    or row["bytes"] <= 0):
+                return False
+    return True
+
+
+def _policy_observed(data, robots):
+    """Conflicting robots evidence cannot support a score or a blocker."""
+    from .robots import parse_declarations
+    content = robots.get("content")
+    statuses = robots.get("ai_crawler_status")
+    if robots.get("exists"):
+        if not isinstance(statuses, dict):
+            return False
+        if content and (not isinstance(content, str) or parse_declarations(content)[0] != statuses):
+            return False
+    if "access" not in data:
+        return True
+    rows = data["access"].get("observations") or []
+    policy = urljoin(public_url(data["fetch"].get("url")), "/robots.txt")
+    declarations = [o for o in rows if o.get("url") == policy and o.get("simulated") is False]
+    if len(declarations) != 1 or robots.get("url") != policy:
+        return False
+    row = declarations[0]
+    if row.get("ua") != (data["fetch"].get("access") or {}).get("ua"):
+        return False
+    if robots.get("exists") is False:
+        return (row.get("status") == 404 and row.get("state") == "error" and not content
+                and isinstance(statuses, dict) and set(statuses.values()) == {"NO_ROBOTS_TXT"})
+    return (robots.get("exists") is True and row.get("status") == 200
+            and row.get("state") == "normal" and type(row.get("bytes")) is int
+            and row["bytes"] > 0 and bool(content))
 
 
 def complete_batch(bots, measured, robots, page_url):
@@ -262,14 +341,6 @@ def complete_batch(bots, measured, robots, page_url):
     # Compare like with like. Collection applies the robots cap after scoring.
     # A stored flag or an arbitrary lower score alone is never evidence.
     from .pipeline import _apply_robots_cap
-    from .robots import parse_declarations
-    if robots.get("exists"):
-        if not isinstance(robots.get("ai_crawler_status"), dict):
-            return False
-        content = robots.get("content")
-        if content and (not isinstance(content, str)
-                        or parse_declarations(content)[0] != robots["ai_crawler_status"]):
-            return False
     expected = _apply_robots_cap(summarize(probes), robots)
     capped = expected.get("robots_cap_applied", False)
     if bots.get("robots_cap_applied", False) is not capped:
@@ -293,7 +364,12 @@ def site_data(data, observations):
     clean = deepcopy(data)
     bots = clean.get("bots") or {}
     measured = [o for o in observations if o.get("simulated") and o["state"] != "redirect"]
-    if not complete_batch(bots, measured, clean.get("robots") or {}, clean["fetch"].get("url")):
+    robots = clean.get("robots") or {}
+    policy_ok = _policy_observed(clean, robots)
+    if not policy_ok:
+        clean["robots"] = {"error": "缺少一致的 robots.txt 观测", "sitemap": robots.get("sitemap", {})}
+    if (not policy_ok or not _same_target(clean, bots)
+            or not complete_batch(bots, measured, robots, clean["fetch"].get("url"))):
         clean["bots"] = {"error": "缺少可核实的完整模拟访问对照", "probes": []}
         dims = clean.get("scores", {}).get("dimensions")
         if isinstance(dims, dict):

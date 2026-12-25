@@ -96,12 +96,19 @@ _INSTRUCTIONS = re.compile(
     r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
 
 
-def _separate_controls(body, *, restricted):
-    """Remove bounded UI regions and remember whether they contain an access step."""
+# Only apply this filter in the presence of a gate, login or verification
+# control. A normal article about cookies or browsers is still ordinary copy.
+_FLOW_NOTE = re.compile(
+    r"\b(?:cookies?|javascript|browser|session|account|welcome back|destination|"
+    r"new (?:window|tab|screen)|another (?:window|tab)|next (?:screen|step|stage)|"
+    r"(?:this|our) (?:site|website|service|process)|will (?:open|appear|be taken))\b"
+    r"|浏览器|新窗口|标签页|目标页|账号|账户|欢迎回来|会话|下一步|这里会|本站|即将", re.I)
+
+
+def _separate_controls(body):
+    """Isolate a control by its DOM boundary, never by the order of siblings."""
     if not body:
         return False
-    # Local controls have a boundary. A prompt in the ordinary document flow
-    # does not: the following paragraph may describe any step of the same gate.
     local = False
     for region in body.select("form, aside, [role=dialog], [role=complementary], "
                               "[id*=challenge i], [class*=challenge i], [id*=captcha i], "
@@ -111,14 +118,6 @@ def _separate_controls(body, *, restricted):
         if (region.select_one('input[type="password"]')
                 or _INSTRUCTIONS.search(region.get_text(" ", strip=True))):
             local = True
-            if restricted:
-                # With a gate title or login, plain notes following the control
-                # belong to its flow until a separate content region starts.
-                for sibling in list(region.next_siblings):
-                    if sibling.name and (sibling.name in {"article", "main", "h1", "h2"}
-                                         or sibling.select_one("p,article,main,section,li,[role=main]")):
-                        break
-                    sibling.extract()
         region.decompose()
     return local
 
@@ -145,32 +144,39 @@ def _copy_blocks(body):
         yield " ".join(parts)
 
 
-def visible_excerpt(body, title):
-    """Use the same control boundaries on a private copy, leaving legacy metrics intact."""
+def _content_blocks(body, restricted):
+    """Use the same independent paragraphs for admission and visible evidence."""
     if not body:
-        return ""
-    login = bool(body.select_one('input[type="password"]'))
-    _separate_controls(body, restricted=login or bool(_INSTRUCTIONS.search(title)))
+        return
+    if restricted:
+        for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
+            tag.decompose()
     main = body.find("main") or body.find("article") or body
-    return "\n".join(_copy_blocks(main))[:1200]
+    for block in _copy_blocks(main):
+        if restricted and (_ACCESS_COPY.search(block) or _INSTRUCTIONS.search(block)
+                           or _FLOW_NOTE.search(block)):
+            continue
+        yield block
+
+
+def visible_excerpt(body, title):
+    """Work on a private copy so legacy metrics stay unchanged."""
+    login = bool(body and body.select_one('input[type="password"]'))
+    local = _separate_controls(body)
+    restricted = login or local or bool(_INSTRUCTIONS.search(title))
+    return "\n".join(_content_blocks(body, restricted))[:1200]
 
 
 def _independent_copy(body, *, gate, local, login):
-    # A page-level prompt with no isolated control makes adjacent explanations
-    # ambiguous, regardless of their wording, length or punctuation.
+    # Unbounded prompts leave adjacent notes ambiguous. An isolated widget
+    # permits independent copy on either side, including short instructions.
     if not body or (gate and not local):
         return False
-    for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
-        tag.decompose()
-    found = False
-    for block in _copy_blocks(body):
-        access_copy = _ACCESS_COPY.search(block)
-        if _INSTRUCTIONS.search(block) or (login and access_copy):
-            return False
-        if not access_copy and (len(re.findall(r"[^\W\d_]+", block)) >= 3
-                                or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
-            found = True
-    return found
+    for block in _content_blocks(body, gate or login or local):
+        if (len(re.findall(r"[^\W\d_]+", block)) >= 3
+                or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
+            return True
+    return False
 
 
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
@@ -203,7 +209,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     for widget in doc.select("nav, footer, [role=navigation]"):
         widget.decompose()
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)
-    local = _separate_controls(doc.body, restricted=login or bool(_INSTRUCTIONS.search(title)))
+    local = _separate_controls(doc.body)
     remaining = doc.body.get_text(" ", strip=True) if doc.body else ""
     hint = _INSTRUCTIONS.search(title + " " + (remaining or visible))
     substantive = False
