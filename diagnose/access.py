@@ -146,7 +146,29 @@ def _sentences(block):
     return re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])", block)
 
 
-def _separate_controls(body):
+def without_instructions(block):
+    """Filter complete sentences, keeping independent steps in the same block."""
+    return "".join(s for s in _sentences(block) if not _flow_sentence(s)).strip()
+
+
+def _keep_form_copy(form, keep_headings):
+    """A document may be wrapped in a form. Keep the outermost prose blocks once."""
+    for field in form.select("button, label, input, select, textarea, option, legend, output, [role=button]"):
+        if field.parent is not None:
+            remove_control(field)
+    # A heading supplies citation context, but cannot establish independent copy.
+    if not keep_headings:
+        for heading in form.select("h1,h2,h3,h4,h5,h6"):
+            remove_control(heading)
+    blocks = form.select("article, main, section, [role=article], [role=main], p, blockquote")
+    for block in blocks:
+        # Extracting a section also moves its descendants.
+        if block.find_parent("form") is form:
+            form.insert_before(block.extract())
+    remove_control(form)
+
+
+def _separate_controls(body, keep_headings):
     """Isolate a control by its DOM boundary, never by the order of siblings."""
     if not body:
         return False
@@ -161,7 +183,10 @@ def _separate_controls(body):
         if (region.select_one('input[type="password"]')
                 or _INSTRUCTIONS.search(visible_text(region))):
             local = True
-        remove_control(region)
+        if region.name == "form":
+            _keep_form_copy(region, keep_headings)
+        else:
+            remove_control(region)
     return local
 
 
@@ -235,6 +260,11 @@ def _style_layout(style):
     return reason, rules["display"][2] if "display" in rules else None
 
 
+# Both hide the ink, not the element’s place in the flow. A hidden attribute
+# or display:none instead removes the entire subtree from the layout.
+_IN_LAYOUT = {None, "opacity", "visibility"}
+
+
 def _layout(tag):
     """Return the exclusion reason and whether a text boundary survives."""
     if tag.name in {"script", "style", "noscript", "template"} or tag.has_attr("hidden"):
@@ -243,7 +273,7 @@ def _layout(tag):
     block = tag.name in _BLOCKS
     if display in _DISPLAY:
         block = not display.startswith(("inline", "-webkit-inline", "ruby")) and display != "contents"
-    return reason, block and reason in (None, "opacity")
+    return reason, block and reason in _IN_LAYOUT
 
 
 def _separates_text(tag):
@@ -254,7 +284,7 @@ def _separates_text(tag):
         reason, block = _layout(node)
         if block:
             return True
-        if reason in (None, "opacity"):
+        if reason in _IN_LAYOUT:
             stack.extend(child for child in node.contents if isinstance(child, Tag))
     return False
 
@@ -287,7 +317,7 @@ def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
             if not isinstance(node, Tag):
                 continue
             reason, boundary = _layout(node)
-            if reason and not (include_transparent and reason == "opacity"):
+            if reason and not (include_transparent and reason in _IN_LAYOUT):
                 if _separates_text(node):
                     stack.append(None)
                 continue
@@ -323,7 +353,7 @@ def _content_blocks(body, *, local, gate, login):
     main = body.find("main") or body.find("article") or body
     for block in _copy_blocks(main):
         if local or gate or login:
-            block = "".join(s for s in _sentences(block) if not _flow_sentence(s)).strip()
+            block = without_instructions(block)
         if restricted and (len(re.findall(r"[^\W\d_]+", block)) < 3
                            and len(re.findall(r"[\u3400-\u9fff]", block)) < 6):
             continue
@@ -335,17 +365,17 @@ def _transparent_verification(body):
     """Read only a form signal. Never return invisible copy as evidence text."""
     for form in body.find_all("form"):
         reasons = {_layout(node)[0] for node in (form, *form.parents)}
-        if reasons - {None, "opacity"}:
+        if reasons - _IN_LAYOUT:
             continue
         # The label may also be transparent inside a visible form. Recover
-        # only opacity-excluded runs, never hidden or display:none content.
+        # only labels that still occupy layout, never hidden or display:none content.
         label = " ".join(_copy_blocks(form, include_transparent=True))
-        if _INSTRUCTIONS.search(label) and ("opacity" in reasons or label != visible_text(form)):
+        if _INSTRUCTIONS.search(label) and (any(reasons) or label != visible_text(form)):
             return True
     return False
 
 
-def _prepare_body(root):
+def prepare_body(root, *, keep_headings=False):
     """Retain a non-text signal before pruning the document or body copy."""
     transparent = bool(root and _transparent_verification(root))
     if root:
@@ -355,7 +385,7 @@ def _prepare_body(root):
         return "", False, False, False
     login = bool(body.select_one('input[type="password"]'))
     visible = visible_text(body)
-    local = _separate_controls(body)
+    local = _separate_controls(body, keep_headings)
     # A transparent form alone is insufficient. Require a separate visible
     # instruction, then let the usual content check look for independent copy.
     setup = transparent and any(
@@ -366,7 +396,7 @@ def _prepare_body(root):
 
 def visible_excerpt(body, title):
     """Filter controls only on a private copy of the body."""
-    _, login, local, setup = _prepare_body(body)
+    _, login, local, setup = prepare_body(body)
     gate = bool(_INSTRUCTIONS.search(title) or _INSTRUCTIONS.search(visible_text(body)))
     return "\n".join(_content_blocks(body, local=local or setup, gate=gate, login=login))[:1200]
 
@@ -396,7 +426,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
                                               flags=re.I)[-1].strip(" '\"")) for value in refresh]
     points_to_check = next((path for path in destinations if path and path != "login"), None)
     title = doc.title.get_text(" ", strip=True) if doc.title else ""
-    visible, login, local, setup = _prepare_body(doc)
+    visible, login, local, setup = prepare_body(doc)
     # An embedded verification widget may precede or follow a perfectly readable article.
     # Markers within it are not evidence of a page-level interstitial.
     script = re.search(r"(?:/cdn-cgi/challenge-platform/|_cf_chl_opt\b|cf-challenge-running)", html, re.I)

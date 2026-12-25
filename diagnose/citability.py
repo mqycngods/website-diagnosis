@@ -9,7 +9,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from .access import remove_control, remove_hidden, visible_text
+from .access import prepare_body, remove_control, visible_text, without_instructions
 from .config import cfg
 from .http_utils import get, is_challenge_page
 
@@ -95,14 +95,11 @@ def _iter_blocks(soup):
 
     不依赖 <p> 标签：正文写在 div/span 里同样能提取。
     """
-    # Filter the whole subtree first, including inline children and hidden ancestors.
-    remove_hidden(soup)
-    # Match the block boundaries used by access checks and excerpts.
-    for el in soup.find_all(["br", "nav", "footer", "header", "aside", "form"]):
+    # Use the same control boundaries and setup signals as the access check.
+    _, login, local, setup = prepare_body(soup, keep_headings=True)
+    for el in soup.find_all(["header", "button", "select", "svg", "textarea", "label"]):
         if el.parent is not None:
             remove_control(el)
-    for el in soup.find_all(["button", "select", "svg"]):
-        el.decompose()
     for el in soup.find_all(_BLOCK_TAGS):
         if el.name in _NOISE_TAGS or el.find_parent(_NOISE_TAGS):
             continue
@@ -112,6 +109,8 @@ def _iter_blocks(soup):
                 yield "heading", t
             continue
         t = _own_text(el)
+        if login or local or setup:
+            t = without_instructions(t)
         if not t:
             continue
         # 入口列表（导航、链接墙）不是叙述性正文，不参与可引用性评分

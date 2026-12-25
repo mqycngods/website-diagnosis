@@ -881,6 +881,41 @@ for name, copies, markup, confirmed, pending in (
         assert item["data-confidence"] == source["confidence"] and source["evidence"] in item.get_text()
         assert ("复核" if source["confidence"] == "inferred" else "修复") in item.get_text()
 assert not attempts
+# A form can contain an independent document. Moving the article through
+# the closing form tag must not change access, excerpts or passage scores.
+fixtures.clear()
+wait = "<p>This may take a few seconds.</p>"
+step1 = "Place the reading lamp just behind your left shoulder."
+step2 = "Turn the shade toward the book to avoid glare while reading."
+copy = f"<article><h2>Reading light</h2><p>{step1}</p><p>{step2}</p></article>"
+verify = '<span style="opacity:0">Verify you are human</span>'
+for name, body in (
+    ("outside", f"{wait}<form>{verify}</form>{copy}"),
+    ("inside", f"{wait}<form>{verify}<section>{copy}</section></form>"),
+    ("ordinary", f"<form><label>Name</label>{copy}</form>"),
+    ("control", f"<form>Verify you are human{copy}</form>"),
+    ("hidden-block", f'{step1}<form style="visibility:hidden">{label}</form>{step2}'),
+):
+    fixtures[base] = (200, f"<html><head><title>Guide</title></head><body><main>{body}</main></body></html>", {})
+    requests.clear()
+    result = audit("document-" + name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    assert result["score"] == 36 and len(requests) == 19
+    expected = step1 + " " + step2
+    assert " ".join(check(result, "intent")["value"]["可见正文节选"].split()) == expected
+    blocks = load(out / ("document-" + name) / "work/citability.json")["all_blocks"]
+    assert [(b["content"], b["word_count"], b["total_score"]) for b in blocks] == [(expected, 20, 27)]
+for name, body in (
+    ("hidden-copy", f"{wait}<form>{verify}<section hidden>{copy}</section></form>"),
+    ("fields", f"<form>{verify}{wait}<label>Submit your request here</label><textarea>Name</textarea></form>"),
+    ("hidden-block", f'{wait}<form style="visibility:hidden">{label}</form>It may take a few seconds.'),
+):
+    fixtures[base] = (200, f"<html><body><main>{body}</main></body></html>", {})
+    requests.clear()
+    result = audit("verify-" + name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    assert len(requests) == 1 and result["score"] is None and result["stopped"]
+    assert [row["key"] for row in result["checks"]] == ["access"]
+assert not attempts
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})
