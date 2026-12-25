@@ -72,7 +72,14 @@ a{color:inherit;text-underline-offset:3px;word-break:break-all}
 .p0-gate-body{margin:0;font-size:14.5px;line-height:1.75;color:var(--ink)}
 .p0-gate-jump{display:inline-flex;align-items:center;gap:6px;margin-top:14px;padding:7px 14px;border:1px solid var(--red);border-radius:var(--r-sm);background:var(--white);color:var(--red);font:700 12px/1.4 var(--mono);letter-spacing:.04em;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
 .p0-gate-jump:hover{background:var(--red);color:#fff}
-#p0-tier{scroll-margin-top:20px}
+.p0-gate.needs-review{background:var(--warm);border-color:var(--line);border-left-color:var(--amber)}
+.p0-gate.needs-review .p0-gate-label,.p0-gate.needs-review .p0-gate-jump{color:var(--ink-2);border-color:var(--line-strong)}
+#p0-tier{scroll-margin-top:20px;overflow-wrap:anywhere}
+#p0-tier article{margin:8px 0 16px;padding:14px 16px;border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:var(--r-sm);background:var(--white)}
+#p0-tier [data-confidence="deterministic"]{border-left-color:var(--red)}
+#p0-tier h5{margin:0;font-size:14px;line-height:1.6}
+#p0-tier p{margin:6px 0 0;font-size:13px;line-height:1.65;color:var(--ink-2)}
+#p0-tier a{color:var(--orange)}
 
 /* 组内 section 微调：executive 突出，appendix 降级 */
 .report-group-executive .section{box-shadow:var(--shadow)}
@@ -513,23 +520,15 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
        P0 前置修改判定 — 全报告最先看到的结论
        回答：动手前必须先修什么？
        ══════════════════════════════════════════════════════════ #}
-    {% if report.executive_summary.p0_blocking_note %}
-    {# 横幅配色必须跟「前置判定」正文同源：body 说「可进行」却标红是矛盾。
-       只有确定性阻塞（已确认、非 inferred）才标红；仅疑似阻塞时走绿色。 #}
-    {% if report.p0_blockers %}
-    {% set confirmed_p0 = (report.p0_blockers | rejectattr("confidence", "equalto", "inferred") | list | length) %}
-    {% else %}
-    {# 旧数据兜底：没有确定性阻塞清单时按 Critical finding 计数（与分析器口径一致） #}
-    {% set confirmed_p0 = (report.findings | selectattr("severity", "equalto", "Critical") | list | length) %}
-    {% endif %}
-    <div class="p0-gate {{ 'has-blocking' if confirmed_p0 > 0 else 'no-blocking' }}" id="p0-gate">
+    {% set review = report.blocker_review %}
+    {% set note = report.executive_summary.p0_blocking_note %}
+    <div class="p0-gate {{ 'has-blocking' if review.confirmed else 'needs-review' if review.pending or not report.p0_assessed else 'no-blocking' }}" id="p0-gate">
       <p class="p0-gate-label">P0 前置修改判定</p>
-      <p class="p0-gate-body">{{ report.executive_summary.p0_blocking_note }}</p>
-      {% if confirmed_p0 > 0 %}
-      <a href="#p0-tier" class="p0-gate-jump">查看 P0 清单 ↓</a>
+      <p class="p0-gate-body">{{ note }}</p>
+      {% if review.confirmed or review.pending %}
+      <a href="#p0-tier" class="p0-gate-jump">{{ '查看 P0 清单' if review.confirmed else '查看疑似项' }} ↓</a>
       {% endif %}
     </div>
-    {% endif %}
 
     {# ══════════════════════════════════════════════════════════
        GROUP 01 — EXECUTIVE OVERVIEW
@@ -634,6 +633,11 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 /* 行动方案 · tab 切换（优先级 / 页面 / 时间） */
 (function () {
   document.addEventListener("click", function (e) {
+    if (e.target.closest('a[href="#p0-tier"]')) {
+      var priority = document.querySelector('#action-plan .action-tab[data-view="priority"]');
+      if (priority) priority.click();
+      return;
+    }
     var tab = e.target && e.target.closest && e.target.closest(".action-tab");
     if (!tab) return;
     var viewName = tab.getAttribute("data-view");

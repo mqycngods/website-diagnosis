@@ -50,14 +50,28 @@ def render_markdown(report, output_path=None) -> str:
                 a(f"- 修复：{f.fix}")
             a("")
 
-    if report.priority_actions:
+    review = report.blocker_review
+    for label, entries in (("P0 · 确定阻塞", review["confirmed"]), ("疑似阻塞 · 待复核", review["pending"])):
+        if entries:
+            a(f"## {label}")
+            a("")
+        for item in entries:
+            a(f"### {item['title']}")
+            a(f"- 证据　{item['evidence']}")
+            if item["actions"]:
+                for action in item["actions"]:
+                    step = action.action if action.action and action.action != action.title else item["step"]
+                    a(f"- 修复　{step}（见发现 {action.finding_index + 1}）")
+            else:
+                verb = "修复" if item["confidence"] == "deterministic" else "复核"
+                a(f"- {verb}　{item['step']}")
+            a("")
+
+    actions = review["unlinked"] + [pa for pa in report.priority_actions if pa.priority != "P0"]
+    if actions:
         a("## 优先级行动")
         a("")
-        p0_note = getattr(report.executive_summary, "p0_blocking_note", "") if report.executive_summary else ""
-        if p0_note:
-            a(f"> **P0 前置修改判定**：{p0_note}")
-            a("")
-        for pa in report.priority_actions:
+        for pa in actions:
             title = pa.title or (pa.action or "")[:40]
             a(f"- [ ] **{pa.priority}** {title}"
               f"（影响：{pa.impact_zh or pa.impact}｜工作量：{pa.effort_zh or pa.effort}｜负责：{pa.owner_zh or pa.owner}）")

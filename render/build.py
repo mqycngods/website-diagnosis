@@ -205,7 +205,7 @@ def _format_analyzer_evidence(it: dict) -> str:
 
 
 def _blocker_list(raw) -> list:
-    """p0_blockers 归一为 list：报错 dict / 缺失一律当空清单（模板退回 findings 口径）。"""
+    """保留原始阻塞清单，未测状态由 p0_assessed 单独表示。"""
     return raw if isinstance(raw, list) else []
 
 
@@ -335,6 +335,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     # 阶段 p0_blockers 的旧数据也能得到确定性口径——横幅的「疑似阻塞」提示
     # 与「P0 清单」是否出现必须来自同一份结果。
     blockers = data.get("p0_blockers")
+    blocker_error = False
     if not isinstance(blockers, list):
         try:
             from diagnose.blockers import compute_p0_blockers
@@ -344,6 +345,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         except Exception as e:  # 判定失败不阻断渲染，退回 findings 口径
             print(f"[build] ⚠️ P0 阻塞判定失败：{e}", file=sys.stderr)
             blockers = []
+            blocker_error = True
 
     # 六维得分：ScoreEngine 统一处理（agent override 优先，确定性 baseline 兜底）
     baselines = compute_baselines(
@@ -471,7 +473,10 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         # 即便没有 agent scores，blockers 也已在上方由实测数据算好。
         findings = [f for f in _fallback_findings(citability, bots, schema, fetch, brand)]
         for f in findings:
-            f.severity = _cap_p0(f.severity, _finding_kind({"title": f.title}), blockers)
+            kind = _finding_kind({"title": f.title})
+            f.severity = _cap_p0(f.severity, kind, blockers)
+            if f.severity == "Critical":
+                f.kind = kind
 
     # 封闭词表中文伴生
     def fz(f: Finding):
@@ -650,6 +655,22 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         roadmap = []
         chart_visibility = {}
 
+    # An empty list may mean that the old work directory lacks the inputs
+    # needed for a check. Never present missing coverage as a site-wide pass.
+    p0_assessed = bool(blockers)
+    if not blockers:
+        p0_assessed = (
+            not blocker_error and _ok(fetch)
+            and isinstance(fetch.get("status_code"), int)
+            and 200 <= fetch["status_code"] < 400
+            and type(fetch.get("word_count")) is int and fetch["word_count"] >= 0
+            and isinstance(fetch.get("structured_data"), list)
+        )
+        executive_summary.p0_blocking_note = (
+            "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。" if p0_assessed else
+            "前置条件待核。请补齐首页响应、正文词数和结构化数据记录后重新检查。"
+        )
+
     # ── 构建最终 ReportData ──────────────────────────────────
     report = ReportData(
         domain=domain, url=url,
@@ -667,7 +688,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         priority_actions=priority_actions,
         roadmap=roadmap,
         chart_visibility=chart_visibility,
-        p0_blockers=_blocker_list(blockers),
+        p0_blockers=_blocker_list(blockers), p0_assessed=p0_assessed,
     )
 
     return report

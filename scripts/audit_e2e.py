@@ -849,6 +849,38 @@ for kind, control in (
                 blocks = load(out / name / "work/citability.json")["all_blocks"]
                 assert [(b["content"], b["word_count"], b["total_score"]) for b in blocks] == [(text, 20, 27)]
 assert not attempts
+
+# The site banner and action list must show the same evidence, including
+# inferred items that are not immediate repairs. Exercise the embedded template.
+from bs4 import BeautifulSoup
+
+schema_tag = '<script type="application/ld+json">{"@type":"Organization","name":"Example"}</script>'
+for name, copies, markup, confirmed, pending in (
+    ("mixed", 1, "", 1, 1), ("confirmed", 5, "", 1, 0),
+    ("review", 1, schema_tag, 0, 1), ("clear", 5, schema_tag, 0, 0),
+):
+    fixtures[base] = (200, document("<p>" + passage * copies + "</p>", markup), {})
+    requests.clear()
+    dest = "blockers-" + name
+    result = audit(dest, "--url", base, "--allow-network")
+    work = out / dest / "work"
+    requests.clear()
+    cli("render", work, "--url", base, "--domain", "example.test", "--format", "json",
+        "--output", out / dest / "source.json")
+    raw = load(out / dest / "source.json")
+    assert not requests and result["score"] == raw["geo_score"]
+    rows = raw["p0_blockers"]
+    assert sum(b["confidence"] == "deterministic" for b in rows) == confirmed
+    assert sum(b["confidence"] == "inferred" for b in rows) == pending
+    dom = BeautifulSoup((out / dest / "report.html").read_text(encoding="utf-8"), "lxml")
+    tier = dom.select_one("#p0-tier")
+    assert tier and len(tier.select("[data-blocker]")) == len(rows)
+    assert bool(dom.select_one('#p0-gate a[href="#p0-tier"]')) == bool(rows)
+    for source in rows:
+        item = tier.find(attrs={"data-blocker": source["key"]})
+        assert item["data-confidence"] == source["confidence"] and source["evidence"] in item.get_text()
+        assert ("复核" if source["confidence"] == "inferred" else "修复") in item.get_text()
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

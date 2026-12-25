@@ -65,6 +65,21 @@ class ComponentScore:
 #    RoadmapPhase / ExecutiveSummary）已移至 diagnose/models.py 并在顶部 re-export。
 
 
+# Presentation only. Detection and confidence belong to diagnose.blockers.
+_BLOCKER_STEPS = {
+    "homepage_zero_jsonld": "在首页加入与可见内容一致的 JSON-LD，再从返回的 HTML 验证类型和主体字段。",
+    "robots_disallow_all": "确认哪些目录应公开，核对 robots.txt 的适用分组和路径，再用站方日志验证访问情况。",
+    "retrieval_bots_blocked": "按采集时间和路径核对站方访问日志及拦截策略，获准后复测公开页面。",
+    "fetch_failed": "核对首页响应状态和服务日志，恢复正常响应后复测。",
+    "no_ssr": "在服务端输出主要正文，检查返回的 HTML 能否直接读到正文。",
+    "consistency:author_mismatch_template": "核对署名和作者字段的来源，统一模板后抽查受影响页面。",
+    "thin_content": "对照页面与原始响应，确认正文是否完整。若页面确实过短，再补充读者需要的内容。",
+    "no_heading_structure": "核对原始 HTML 中的正文和标题层级，确认是否缺少主标题和分节标题。",
+    "no_machine_readable_date": "逐页核对实际发布日期和更新记录，再检查机器可读的日期字段。",
+    "challenge_page": "对照访问日志确认是否返回验证页，获准后复测正文。",
+}
+
+
 @dataclass
 class ReportData:
     domain: str
@@ -95,7 +110,7 @@ class ReportData:
     # P0 阻塞判定（diagnose/blockers.py 确定性算出的清单）。
     # 报告横幅的配色与「查看 P0 清单」入口据此判断，而不是数 findings 里的
     # Critical——分析器的形式缺失可以报 Critical，但不等于 P0 阻塞。
-    # None 表示旧数据/未跑 analyze，模板退回看 findings。
+    # 旧记录由 build 按可用证据重算。
     p0_blockers: list = field(default_factory=list)
 
     # ── 客户报告新增字段 ────────────────────────────────────
@@ -106,6 +121,34 @@ class ReportData:
     chart_visibility: dict = field(default_factory=dict)       # 图表显示决策
 
     chart_data: dict = field(default_factory=dict)
+    p0_assessed: bool = False  # 有阻塞证据，或具备判断空清单的首页记录
+
+    @property
+    def blocker_review(self):
+        """Bind existing P0 actions by finding kind without creating findings or changing priorities."""
+        matched = {}
+        unlinked = []
+        for action in self.priority_actions:
+            if action.priority != "P0":
+                continue
+            i = action.finding_index
+            kind = self.findings[i].kind if 0 <= i < len(self.findings) else ""
+            if kind:
+                matched.setdefault(kind, []).append(action)
+            else:
+                unlinked.append(action)
+
+        confirmed, pending = [], []
+        for row in self.p0_blockers:
+            key = row["key"]
+            definite = row.get("confidence") == "deterministic"
+            actions = matched.pop(key, []) if definite else []
+            step = _BLOCKER_STEPS.get(key, "核对所列证据与受影响页面，修正后再次检查。")
+            item = dict(row, actions=actions, step=step)
+            (confirmed if definite else pending).append(item)
+        for actions in matched.values():
+            unlinked.extend(actions)
+        return {"confirmed": confirmed, "pending": pending, "unlinked": unlinked}
 
     def to_dict(self):
         return asdict(self)
