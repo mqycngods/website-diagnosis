@@ -120,6 +120,24 @@ def link_id(key, destination):
     return hmac.digest(key, json.dumps(page_key(destination)).encode(), "sha256").hex()
 
 
+def hidden_paths(ledger, retained, articles):
+    """Remember redacted link targets even after their source page is replaced."""
+    paths = {public_url(url) for url in ledger.get("hidden_paths", []) if isinstance(url, str)}
+    rows = [*ledger.get("observations", []), *retained, articles,
+            *(articles.get("pages") or []), *(articles.get("product_pages") or [])]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for ref in [row, *(row.get("internal_links") or [])]:
+            if not isinstance(ref, dict):
+                continue
+            path, query = page_key(ref.get("url"))
+            if (query or ref.get("has_query") or ref.get("query_sample") or ref.get("sample")
+                    or ref.get("previous_sample") or (ref.get("access") or {}).get("sample")):
+                paths.add(path)
+    return paths - {""}
+
+
 class Scope:
     def __init__(self, root, cache=None, *, single=False):
         self.root = target(urldefrag(root).url)
@@ -160,13 +178,16 @@ class Scope:
         if page.get("access"):
             page["access"]["sample"] = number
 
-    def persist(self, work, previous=None, checks=()):
+    def persist(self, work, previous=None, checks=(), *, articles=None):
         """Keep the last stage and stop decision with the batch, including supplemental fetches."""
         previous = previous or {}
         ledger = dict(previous, stopped=bool(self.stopped or previous.get("stopped")),
                       observations=[*previous.get("observations", []), *self.observations.values()])
+        retained = [self.outputs.get("fetch"), *(self.outputs.get("pages", {}).get("found") or {}).values()]
+        paths = hidden_paths(ledger, retained, articles or self.outputs.get("articles", {}))
+        if paths:
+            ledger["hidden_paths"] = sorted(paths)
         if self.outputs and os.name == "posix":
-            retained = [self.outputs["fetch"], *(self.outputs["pages"].get("found") or {}).values()]
             tags = {str(p["query_sample"]): link_id(self.match_key, p["url"])
                     for p in retained if isinstance(p, dict) and p.get("query_sample")}
             if tags or self.link_ids:

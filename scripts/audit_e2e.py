@@ -1251,6 +1251,82 @@ for name, choice, count in (("retained", left, 2), ("different", right, 3)):
     assert sum(row["key"] == "reading" for row in replay["checks"]) == count
     assert "do-not-export" not in str(replay)
 
+# An auxiliary reference must be masked even in an otherwise readable article.
+for name, copy, state in (
+    ("permission", "Access denied. You currently do not have permission to access this page.", "denied"),
+    ("retry-later", "Too many requests. Rate limit exceeded. Please retry later.", "limited"),
+    ("segmented", "Access denied. You do not have permission to access this URL. Request ID: #a7b:8c.9d-1.", "denied"),
+    ("quoted", "How to fix the error. Too many requests. Rate limit exceeded. Reference ID: #a7b:8c.", "normal"),
+):
+    fixtures[base] = (200, "<html><body>" + copy + "</body></html>", {})
+    requests.clear()
+    result = audit(name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    assert result["observations"][0]["state"] == state
+    if state != "normal":
+        assert len(requests) == 1 and result["score"] is None
+    assert all("a7b" not in f.read_text() for f in (out / name).rglob("*") if f.is_file())
+
+# A link can disappear before its target has ever been requested.
+fixtures[base] = (200, document(), {})
+fixtures[article] = (200, document(f'<a href="{left}">Lamp</a>'), {})
+other = base + "guides/other"
+fixtures[other] = (200, document("An independent guide."), {})
+audit("links-only", "--url", base, "--allow-network")
+work = out / "links-only/work"
+for group, url in (("products", article), ("articles", other)):
+    save(work / "agent_picks.json", {group: [url]})
+    cli("fetch-sampled", work)
+    save(work / "agent_picks.json", {"articles": [right], "products": [path + "#details"]})
+    snapshot = {f: f.read_bytes() for f in work.iterdir()}
+    requests.clear()
+    cli("fetch-sampled", work, reject=True)
+    assert not requests and snapshot == {f: f.read_bytes() for f in work.iterdir()}
+
+# A copied batch cannot pair with the entry, but its own distinct addresses
+# remain evidence. A missing observation cannot supply a third measured date.
+fixtures[left] = fixtures[right] = (200, document("The same lamp."), {})
+audit("entry-query", "--url", left, "--allow-network")
+for label, choices, count, risk in (
+    ("two-editions", [left, right], 3, True), ("reverse-editions", [right, left], 3, True),
+    ("same-edition", [right, right], 2, False), ("missing-date", [left, right], 3, False),
+    ("restricted-edition", [left, right], 2, False),
+):
+    work = out / (label + "-work")
+    work.mkdir()
+    for f in (out / "entry-query/work").glob("*.json"):
+        (work / f.name).write_bytes(f.read_bytes())
+    save(work / "agent_picks.json", {"articles": choices, "products": [other]})
+    cli("fetch-sampled", work)
+    pages = load(work / "articles.json")
+    if label == "missing-date":
+        pages["pages"][0].pop("freshness")
+    if label == "restricted-edition":
+        pages["pages"][0]["access"]["state"] = "denied"
+    save(work / "articles.json", pages)
+    requests.clear()
+    replay = audit(label, "--work", work)
+    cli("render", work, "--url", base, "--domain", "example.test", "--format", "json", "--output", work / "report.json")
+    r = load(work / "report.json")
+    assert replay == r["audit"] and replay["readable_pages"] == count and not requests
+    assert any(b["key"] == "no_machine_readable_date" for b in r["p0_blockers"]) == risk
+
+# Compare the stored age with this response's timestamp, never today's date.
+for name, stamp, age, tier, conflict in (
+    ("midnight", "2026-01-09T00:00:00Z", 7, "fresh", True),
+    ("offset", "2026-01-09T07:59:59+08:00", 7, "fresh", False),
+    ("untimed", None, 7, "fresh", False),
+    ("near-cutoff", "2026-04-01T00:00:00Z", 89, "fresh", True),
+    ("cutoff", "2026-04-01T00:00:00Z", 90, "aging", False),
+):
+    item = dict(sample, access={"observed_at": stamp}, freshness=dict(dated, age_days=age, tier=tier))
+    r, html, md = replay_evidence("observed-" + name, {}, {}, pages=[item])
+    selected = r["date_evidence"]["selected"]
+    assert selected["age_days"] == (None if conflict else age)
+    assert r["chart_visibility"]["freshness"] != conflict
+    if conflict:
+        assert selected["recorded_age_days"] == age and selected["tier"] is None
+        assert all("天数待核" in text and "time_tag" in text for text in (html, md))
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

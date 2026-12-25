@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 from html import escape
 from urllib.parse import urlsplit
 
@@ -30,7 +31,7 @@ def readable_sample(page, homepage):
         return False
     status = page.get("status_code")
     access = page.get("access") or {}
-    if (page.get("identity_pending") or page.get("retained_copy")
+    if (page.get("retained_copy")
             or status not in (200, 203) or page.get("error") or page.get("challenge_detected")
             or page.get("truncated_body") or page.get("full_document") is False
             or not isinstance(access, dict) or access.get("state", "normal") != "normal"
@@ -63,6 +64,37 @@ def readable_sample(page, homepage):
     return has_body or (type(words) is int and words > 0)
 
 
+def independent_pages(rows):
+    """Use the larger proven cohort at a path, never infer a cross-batch match.
+
+    Apply after filtering and within-selection deduplication. Explicit bare
+    responses are independent of both sets of query addresses.
+    """
+    counts = Counter((public_url(p.get("url")), bool(p.get("identity_pending")))
+                     for p in rows if p.get("has_query") is not False)
+    result = []
+    for page in rows:
+        path = public_url(page.get("url"))
+        use_selection = counts[path, True] > counts[path, False]
+        if page.get("has_query") is False or bool(page.get("identity_pending")) == use_selection:
+            result.append(page)
+    return result
+
+
+def _observed_time(page):
+    access = page.get("access")
+    stamp = access.get("observed_at") if isinstance(access, dict) else None
+    stamp = stamp or page.get("observed_at")
+    if isinstance(stamp, str):
+        try:
+            value = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if value.tzinfo is not None:
+                return value
+        except ValueError:
+            pass
+    return None
+
+
 def dated_page(page: dict) -> dict:
     """Keep explicit observations. A conflicting age does not invalidate the source date."""
     if not isinstance(page, dict) or "freshness" not in page:
@@ -77,13 +109,18 @@ def dated_page(page: dict) -> dict:
         fields = ("date_published", "date_modified", "best_date", "age_days", "source")
         if all(k in fr and fr[k] is None for k in fields):
             page["freshness"] = fr.copy()
-    elif (isinstance(fr.get("best_date"), str) and _parse_date(fr["best_date"])
+    elif (isinstance(fr.get("best_date"), str) and (published := _parse_date(fr["best_date"]))
           and type(age) is int and isinstance(tier, str)):
         expected = age_tier(age)
-        if tier and tier != expected:
-            page["freshness"] = dict(fr, age_days=None, tier=None, age_pending=True)
-        else:
-            page["freshness"] = dict(fr, tier=expected)
+        observed = _observed_time(page)
+        record = dict(fr, tier=expected)
+        if observed:
+            record["observed_at"] = observed.isoformat()
+        if ((tier and tier != expected)
+                or (observed and (observed - published).days != age)):
+            record.update(age_days=None, tier=None, recorded_age_days=age, age_pending=True)
+            record.pop("tier_zh", None)
+        page["freshness"] = record
     return page
 
 
@@ -151,7 +188,8 @@ def derive_site_freshness(fetch: dict, samples: list[dict]) -> dict:
         record = page.get("freshness") or {}
         url = public_url(page["url"])
         identity = {"sample": page["sample_number"]} if page.get("sample_number") else {}
-        observations.append({"url": url, **identity, "state": state(record),
+        evidence = {key: record[key] for key in ("recorded_age_days", "observed_at") if key in record}
+        observations.append({"url": url, **identity, **evidence, "state": state(record),
                              "best_date": record.get("best_date"), "source": record.get("source"),
                              "age_days": record.get("age_days"), "age_pending": bool(record.get("age_pending"))})
         if record.get("best_date") and (not home.get("best_date") or home.get("age_pending")):

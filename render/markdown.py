@@ -88,7 +88,9 @@ def render_markdown(report, output_path=None) -> str:
         where = f"抽样页{number} " + fr["sampled_from"] if fr.get("sampled_from") else "首页"
         a(f"- {where} 记录日期 {fr['best_date']}，来源为 {fr.get('source') or '未记录'}")
         if fr.get("age_pending"):
-            a("- 日期分级与天数不符，距检查时的天数待核。")
+            recorded = fr.get("recorded_age_days")
+            note = f"原档记录 {recorded} 天，" if recorded is not None and recorded >= 0 else ""
+            a(f"- {note}天数待核，暂不分级。")
         elif fr["age_days"] < 0:
             a("- 日期晚于检查时间，请复核。")
     elif report.date_state == "absent":

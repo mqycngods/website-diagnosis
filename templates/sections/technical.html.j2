@@ -69,9 +69,9 @@
           {% set color = {'fresh': 'green', 'aging': 'amber', 'stale': 'red', 'very-stale': 'red', 'future-dated': 'red'} %}
           <span class="dot {{ color.get(fr.tier, 'grey') }}"></span>
           {{ "抽样页" if fr.sampled_from else "首页" }}{% if fr.sample %} {{ fr.sample }} {% endif %}记录日期为 <b>{{ fr.best_date }}</b>
-          {% if fr.age_pending %}（日期分级与天数不符，距检查时的天数待核）
+          {% if fr.age_pending %}（{% if fr.get("recorded_age_days", -1) >= 0 %}原档记录 {{ fr.recorded_age_days }} 天，{% endif %}天数待核，暂不分级）
           {% elif fr.age_days < 0 %}（日期晚于检查时间，请复核）
-          {% else %}（距检查时 {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）{% endif %}
+          {% else %}（{{ "距采集时" if fr.observed_at else "原档记录" }} {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）{% endif %}
         </p>
         {% if fr.sampled_from %}<p style="overflow-wrap:anywhere">抽样页{% if fr.sample %} {{ fr.sample }}{% endif %} <a href="{{ fr.sampled_from }}" target="_blank" rel="noopener">{{ fr.sampled_from }}</a></p>{% endif %}
         <p>日期来源为 {{ fr.source or "未记录" }}。</p>

@@ -62,6 +62,13 @@ _URL_FIELD = re.compile(
 _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", re.I)
 
 
+# Redact labelled references independently of the page classification. An
+# article quoting an error can still be readable and contain a request ID.
+_REFERENCE = re.compile(
+    r"\b((?:reference|request)\s+(?:id|number))\b[\s:#]+"
+    r"\w+(?:[.:-]\w+)*", re.I)
+
+
 def public_data(value, field=""):
     """Redact structured references at serialization, after all comparisons."""
     if isinstance(value, dict):
@@ -70,7 +77,10 @@ def public_data(value, field=""):
                 for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [public_data(item, field) for item in value]
-    if not isinstance(value, str) or "?" not in value:
+    if not isinstance(value, str):
+        return value
+    value = _REFERENCE.sub(r"\1 [redacted]", value)
+    if "?" not in value:
         return value
     if _URL_FIELD.search(str(field)):
         return value.partition("?")[0] or "（当前地址，已隐藏查询参数）"
@@ -437,11 +447,11 @@ NOTICE_REASONS = {"denied": "页面明确提示拒绝访问且无权查看",
 # quoting the complete message) prevents a page-level refusal classification.
 _NOTICE_PART = re.compile(
     r"(?P<deny>(?:http )?(?:403 )?access denied)"
-    r"|(?P<permission>you (?:do not|don t) (?:currently )?have permission "
+    r"|(?P<permission>you (?:currently )?(?:do not|don t) (?:currently )?have permission "
     r"to access this (?:page|resource|site|url))"
     r"|(?P<limit>(?:http )?(?:429 )?too many requests)"
     r"|(?P<quota>rate limit exceeded|you have exceeded (?:the |your )?rate limit)"
-    r"|(?P<retry>(?:please )?try again (?:later|in \d+ (?:seconds?|minutes?)))"
+    r"|(?P<retry>(?:please )?(?:try again|retry) (?:later|in \d+ (?:seconds?|minutes?)))"
     r"|(?P<reference>(?:reference|request) (?:id|number) \w+)"
 )
 
@@ -452,8 +462,7 @@ def restriction_notice(text, title="", *, extracted=False):
         if not isinstance(value, str):
             return ""
         # Keep an opaque reference as one token. Never return it as evidence.
-        value = re.sub(r"\b((?:reference|request)\s+(?:id|number))\b\s*[:#]?\s*"
-                       r"[\w]+(?:[.-]\w+)*", r"\1 id", value.casefold())
+        value = _REFERENCE.sub(r"\1 id", value.casefold())
         return " ".join(re.findall(r"\w+", value))
 
     body, heading = words(text), words(title)

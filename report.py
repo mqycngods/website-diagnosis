@@ -311,7 +311,7 @@ def cmd_fetch_sampled(work_dir: Path):
 
     articles = {"sampled": [], "sampled_products": [], "pages": [], "product_pages": []}
     print(f"[fetch-sampled] 抓取 {len(article_urls)} 篇文章页 + {len(product_urls)} 个产品页")
-    from diagnose.scope import Scope
+    from diagnose.scope import Scope, hidden_paths
     if page.get("error") or page.get("truncated_body") or page.get("challenge_detected"):
         raise ValueError("首页不可核实，停止补抓")
     from diagnose.access import STOP
@@ -334,19 +334,11 @@ def cmd_fetch_sampled(work_dir: Path):
     prior = [p for p in prior + retained if isinstance(p, dict)]
     existing = {identity(p): p for p in prior if readable_sample(p, page["url"])}
     ledger = previous_access["observations"]
-    hidden_paths = {public_url(o.get("url")) for o in ledger
-                    if o.get("sample") or o.get("previous_sample") or o.get("has_query")
-                    or page_key(o.get("url"))[1]}
-    for p in prior:
-        if identity(p)[1] or p.get("has_query") or (p.get("access") or {}).get("sample"):
-            hidden_paths.add(public_url(p.get("url")))
-        for link in p.get("internal_links") or []:
-            if isinstance(link, dict) and (link.get("has_query") or page_key(link.get("url"))[1]):
-                hidden_paths.add(public_url(link.get("url")))
+    protected = hidden_paths(previous_access, retained, samples)
     choices = article_urls + product_urls
     for url in choices:
         key = page_key(url)
-        if not key[1] and key[0] in hidden_paths and existing.get(key, {}).get("has_query") is not False:
+        if not key[1] and key[0] in protected and existing.get(key, {}).get("has_query") is not False:
             raise ValueError("该样本地址已隐藏查询参数，请提供原始链接")
     # A replacement selection has its own order. Keep old observations but
     # do not attach their numbers to different queries in the new selection.
@@ -360,7 +352,7 @@ def cmd_fetch_sampled(work_dir: Path):
         scope.sample_offset = max(reserved, default=0)
         _match_retained(scope, work_dir, previous_access, retained, choices)
         _fetch_urls_into(articles, article_urls, product_urls, existing)
-        scope.persist(work_dir, previous_access)
+        scope.persist(work_dir, dict(previous_access, hidden_paths=sorted(protected)), articles=articles)
     _write(work_dir, "articles.json", articles)
 
     try:

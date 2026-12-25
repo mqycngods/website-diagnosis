@@ -299,7 +299,9 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
                 pages += [p for p in (articles.get("pages") or []) if _fetch_ok(p)]
                 pages += [p for p in (articles.get("product_pages") or []) if _fetch_ok(p)]
             pages = [p for p in pages if isinstance(p.get("freshness"), dict)]
-            if len(pages) >= _FRESHNESS_MIN_SAMPLES:
+            from .context import independent_pages
+            measured = len(independent_pages(pages))
+            if measured >= _FRESHNESS_MIN_SAMPLES:
                 def _has_date(p):
                     fr = p.get("freshness") or {}
                     return bool(fr.get("best_date") or fr.get("date_modified") or fr.get("date_published"))
@@ -307,7 +309,7 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
                     blockers.append(_blocker(
                         "no_machine_readable_date", "freshness", "时效性准阻塞",
                         "已测样本均未检测到机器可读日期",
-                        f"{len(pages)} 个采样页面均无 dateModified/<time>/Last-Modified",
+                        f"{measured} 个采样页面均无 dateModified/<time>/Last-Modified",
                         "inferred"))
 
     # 按 key 去重（同 key 可能被直检与 issue 双路命中）

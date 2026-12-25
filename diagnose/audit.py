@@ -9,7 +9,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from .access import LABELS, STOP, classify, public_data, public_url, restriction_notice
 from .cache import FileCache
-from .context import date_samples, identity, number_samples, page_key, readable_sample
+from .context import date_samples, identity, independent_pages, number_samples, page_key, readable_sample
 from .evidence import Evidence
 from .fetch import fetch_page
 from .scope import Scope, link_id, local_key, target
@@ -639,6 +639,7 @@ def assemble(args, mode, page, data, observations, captured, scope):
         numbered = number_samples([p for k, p in pages.items() if k != entry], root, page.get("query_sample"))
         pages.update((identity(p), p) for p in numbered)
         samples = [pages[identity(p)] for p in samples]
+        pages = {identity(p): p for p in independent_pages(list(pages.values()))}
     for key, sample in pages.items():
         e.for_page(sample).page(
             sample, intent=args.intent if key == entry else "", expected=args.page_type if key == entry else "",
