@@ -257,11 +257,11 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
             el.decompose()
         for el in soup.find_all(["nav", "footer", "header"]):
             el.replace_with(Tag(name="br"))
-        text = visible_text(soup)
+        text = visible_text(soup, preserve_blocks=True)
         result["text_content"] = text
         if masks:
             from .signals.content_signals import text_measurements
-            view = visible_text(soup, masks=masks)
+            view = visible_text(soup, masks=masks, preserve_blocks=True)
             result["text_content"] = display_text(view)
             result["text_measurements"] = text_measurements(text, view)
         # 中英文混合口径（中文按字符计）——直接 .split() 会让中文首页的

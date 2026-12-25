@@ -66,24 +66,39 @@ _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r
 # article quoting an error can still be readable and contain a request ID.
 _REFERENCE = re.compile(
     r"\b((?:reference|request)\s+(?:id|number))\b"
-    # Without a separator, require a digit in the immediately following token.
-    # A sentence explaining how to locate the ID is still ordinary copy.
-    r"(?:\s*[:#][\s:#]*|\s+(?=[\w.:-]*\d))(?P<value>\w+(?:[.:-]\w+|[-:]\s+\d\w*)*)", re.I)
+    # Only explicit separators can introduce a value in the next block.
+    r"(?:\s*[:#][\s:#]*|[^\S\r\n]+(?=[\w.:-]*\d))"
+    r"(?P<value>"
+    # A full stop may end a sentence. Across blocks, accept only a marked
+    # alphabetic prefix and a separate, long numeric line as a dotted ID.
+    r"(?<=#)[a-z]+\.[ \t]*\n\s*\d{6,}(?=[ \t]*(?:\n|\Z))"
+    # A wrapped continuation needs a digit, possibly after another segment.
+    # Stop before a new sentence instead of accepting an arbitrary next word.
+    r"|\w+(?:[.:-]\w+|(?:\s+[-:]\s*|[-:]\s+)"
+    r"(?=(?:[a-z_]+\s*[-:]\s*)*[a-z_]*\d)\w+)*"
+    r")", re.I)
+
+
+def join_blocks(blocks):
+    """Keep boundaries that a later serialization could mistake for an ID."""
+    text = "\n".join(blocks)
+    flat = text.replace("\n", " ")
+    return text if _REFERENCE.search(flat) else flat
 
 
 def reference_nodes(root):
     """Map visible reference spans back to text nodes before extracting fields.
 
-    Inline nodes concatenate, while blocks contribute a space. Retain offsets
+    Inline nodes concatenate, while blocks contribute a newline. Retain offsets
     within each node so unrelated occurrences of the same digits stay intact.
     """
     nodes, parts, offset = [], [], 0
     for run in _text_runs(root):
         for node in run:
             nodes.append((offset, node))
-            parts.append(node)
+            parts.append(node.replace("\n", " ").replace("\r", " "))
             offset += len(node)
-        parts.append(" ")
+        parts.append("\n")
         offset += 1
 
     masked = {}
@@ -112,6 +127,11 @@ def display_text(text):
 
 def label_text(tag, separator="", *, masks=None):
     """Preserve inline boundaries in labelled references until serialization."""
+    if tag.find(_BLOCKS):
+        # A link or heading can itself span multiple lines.
+        lines = list(_copy_blocks(tag, masks=masks))
+        if len(lines) > 1 and _REFERENCE.search(" ".join(lines)):
+            return display_text(join_blocks(lines))
     if masks:
         parts = [masks.get(id(node), node) for node in tag.strings]
         if any("\0" in part for part in parts):
@@ -129,8 +149,7 @@ def contains_reference(text):
     if not ("<" in text or "&" in text):
         return False
     doc = BeautifulSoup(text, "lxml")
-    return bool(_REFERENCE.search(visible_text(doc.body)) or _REFERENCE.search(doc.get_text())
-                or _REFERENCE.search(doc.get_text(" ")))
+    return bool(reference_nodes(doc.body) or _REFERENCE.search(doc.get_text("\n")))
 
 
 def public_data(value, field=""):
@@ -443,8 +462,9 @@ def _copy_blocks(root, skip_blocks=(), *, masks=None, **options):
             yield block
 
 
-def visible_text(root, *, skip_blocks=(), masks=None):
-    return " ".join(_copy_blocks(root, skip_blocks, masks=masks))
+def visible_text(root, *, skip_blocks=(), masks=None, preserve_blocks=False):
+    blocks = _copy_blocks(root, skip_blocks, masks=masks)
+    return join_blocks(blocks) if preserve_blocks else " ".join(blocks)
 
 
 def _content_blocks(body, *, local, gate, login, masks=None):
@@ -496,7 +516,7 @@ def prepare_body(root, *, keep_headings=False):
     if not body:
         return "", False, False, False
     login = bool(body.select_one('input[type="password"]'))
-    visible = visible_text(body)
+    visible = visible_text(body, preserve_blocks=True)
     # A note may be direct form text or split across inline nodes. Look for
     # it before narrowing the form to independent prose, excluding captions
     # and field values. The note alone cannot establish a verification gate.

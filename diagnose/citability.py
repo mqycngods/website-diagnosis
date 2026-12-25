@@ -9,7 +9,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from .access import (display_text, label_text, prepare_body, reference_nodes, remove_control,
+from .access import (display_text, join_blocks, label_text, prepare_body, reference_nodes, remove_control,
                      visible_text, without_instructions)
 from .config import cfg
 from .http_utils import get, is_challenge_page
@@ -39,13 +39,13 @@ _BLOCK_SET = set(_BLOCK_TAGS)
 _NOISE_TAGS = {"button", "select", "option", "label", "noscript", "svg", "template"}
 
 
-def _own_text(el, masks=None) -> str:
+def _own_text(el, masks=None, *, preserve_blocks=False) -> str:
     """只取挂在 el 名下、不属于任何块级后代的文本。
 
     每个文本节点只在「最深的块级祖先」处被取一次，因此全页拼起来不重不漏。
     内联子元素（span/a/strong/br…）整棵取，保证一句被 span 拆开的正文仍然完整。
     """
-    return visible_text(el, skip_blocks=_BLOCK_SET, masks=masks)
+    return visible_text(el, skip_blocks=_BLOCK_SET, masks=masks, preserve_blocks=preserve_blocks)
 
 
 def _is_link_soup(el) -> bool:
@@ -123,7 +123,7 @@ def _passage_views(soup):
                 yield "heading", t, label_text(el, " ", masks=masks) if masks else t
             continue
         t = _own_text(el)
-        view = _own_text(el, masks) if masks else t
+        view = _own_text(el, masks, preserve_blocks=True)
         if login or local or setup:
             view = without_instructions(t, view)
             t = without_instructions(t)
@@ -243,11 +243,12 @@ def score_citability(url: str, timeout: int = 30) -> dict:
         content = " ".join(raw for raw, _ in paragraphs)
         if _wc(content) < MIN_BLOCK_WORDS:
             return
-        view = " ".join(shown for _, shown in paragraphs)
+        view = join_blocks(shown for _, shown in paragraphs)
         for part, shown in _passage_parts(content, view):
             # All decisions and scores use the original text, never a placeholder.
             row = _score_passage(part, heading)
-            row.update(heading=shown_heading, content=shown, preview=" ".join(shown.split()[:30]))
+            preview = re.match(r"(?:\S+\s*){0,30}", shown).group().rstrip()
+            row.update(heading=shown_heading, content=shown, preview=preview)
             scored.append(row)
 
     for kind, text, shown in _passage_views(soup):
