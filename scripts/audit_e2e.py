@@ -916,6 +916,41 @@ for name, body in (
     assert [row["key"] for row in result["checks"]] == ["access"]
 assert not attempts
 
+# Read flow notes before selecting independent paragraphs. Neither the
+# wrapper of a note nor an unrelated field value should decide access.
+lamp_text = step1 + " " + step2
+delay = "This may take a few seconds."
+for name, content, stop in (
+    ("direct", verify + delay, True),
+    ("wrapped", f"<div>{delay}</div>{verify}<label>Name</label>", True),
+    ("split", verify + "<span>This may <b>ta<i>ke</i></b> a few seconds.</span>", True),
+    ("setup", '<span style="visibility:hidden">Verify you are human</span>'
+              '<div>Please enable co<em>okies</em> to continue.</div>', True),
+    ("field-note", f"{verify}<textarea>{delay}</textarea>", False),
+    ("button-note", f"{verify}<button>{delay}</button>", False),
+    ("field-value", f"<textarea>Verify you are human</textarea><p>{delay}</p>", False),
+    ("no-control", f"<span>{delay}</span>", False),
+    ("article", f"{verify}<div>{delay}</div>{copy}", False),
+    ("step", f"{verify}<p>Wait ten seconds before stirring the batter.</p>", False),
+):
+    fixtures[base] = (200, f"<html><head><title>Guide</title></head><body><main><form>{content}</form></main></body></html>", {})
+    requests.clear()
+    key = "form-note-" + name
+    result = audit(key, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    if stop:
+        assert len(requests) == 1 and result["stopped"] and result["score"] is None
+        assert [row["key"] for row in result["checks"]] == ["access"] and not result["legacy_blockers"]
+    else:
+        assert result["readable"] and result["observations"][0]["state"] == "normal"
+        if name in ("article", "step"):
+            text = " ".join(check(result, "intent")["value"]["可见正文节选"].split())
+            assert text == (lamp_text if name == "article" else "Wait ten seconds before stirring the batter.")
+        if name == "article":
+            blocks = load(out / key / "work/citability.json")["all_blocks"]
+            assert [(b["content"], b["word_count"], b["total_score"]) for b in blocks] == [(lamp_text, 20, 27)]
+            assert result["score"] == 36
+assert not attempts
+
 # An existing blocker is evidence of that issue, not of complete coverage.
 for name, evidence, assessed, keys in (
     ("partial", {"word_count": 6}, False, {"thin_content"}),

@@ -151,9 +151,19 @@ def without_instructions(block):
     return "".join(s for s in _sentences(block) if not _flow_sentence(s)).strip()
 
 
+# Field values do not identify a verification control. A button or label
+# can identify one, but its caption is not a separate instruction.
+_FIELD_VALUES = frozenset(("input", "select", "textarea", "option", "output"))
+_CONTROLS = _FIELD_VALUES | {"button", "label", "legend"}
+
+
+def _is_control(tag):
+    return tag.name in _CONTROLS or tag.get("role") == "button"
+
+
 def _keep_form_copy(form, keep_headings):
     """A document may be wrapped in a form. Keep the outermost prose blocks once."""
-    for field in form.select("button, label, input, select, textarea, option, legend, output, [role=button]"):
+    for field in form.find_all(_is_control):
         if field.parent is not None:
             remove_control(field)
     # A heading supplies citation context, but cannot establish independent copy.
@@ -181,7 +191,7 @@ def _separate_controls(body, keep_headings):
         if region.parent is None:
             continue
         if (region.select_one('input[type="password"]')
-                or _INSTRUCTIONS.search(visible_text(region))):
+                or _INSTRUCTIONS.search(visible_text(region, skip_blocks=_FIELD_VALUES))):
             local = True
         if region.name == "form":
             _keep_form_copy(region, keep_headings)
@@ -304,7 +314,7 @@ def remove_hidden(root):
             remove_control(tag)
 
 
-def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
+def _copy_blocks(root, skip_blocks=(), *, include_transparent=False, skip_controls=False):
     """Join source text first. Only block boundaries interrupt an inline run."""
     parts = []
     stack = [None, root] if root else []
@@ -321,8 +331,9 @@ def _copy_blocks(root, skip_blocks=(), *, include_transparent=False):
                 if _separates_text(node):
                     stack.append(None)
                 continue
-            # A nested citation block is measured separately. Keep its boundary.
-            if node is root or node.name not in skip_blocks:
+            # Keep a boundary at omitted controls and separate citation blocks.
+            omitted = node.name in skip_blocks or (skip_controls and _is_control(node))
+            if node is root or not omitted:
                 if boundary:
                     stack.append(None)  # flush on exit as well as entry
                 stack.extend(reversed(node.contents))
@@ -369,8 +380,9 @@ def _transparent_verification(body):
             continue
         # The label may also be transparent inside a visible form. Recover
         # only labels that still occupy layout, never hidden or display:none content.
-        label = " ".join(_copy_blocks(form, include_transparent=True))
-        if _INSTRUCTIONS.search(label) and (any(reasons) or label != visible_text(form)):
+        label = " ".join(_copy_blocks(form, _FIELD_VALUES, include_transparent=True))
+        if _INSTRUCTIONS.search(label) and (
+                any(reasons) or label != visible_text(form, skip_blocks=_FIELD_VALUES)):
             return True
     return False
 
@@ -385,12 +397,13 @@ def prepare_body(root, *, keep_headings=False):
         return "", False, False, False
     login = bool(body.select_one('input[type="password"]'))
     visible = visible_text(body)
-    local = _separate_controls(body, keep_headings)
-    # A transparent form alone is insufficient. Require a separate visible
-    # instruction, then let the usual content check look for independent copy.
+    # A note may be direct form text or split across inline nodes. Look for
+    # it before narrowing the form to independent prose, excluding captions
+    # and field values. The note alone cannot establish a verification gate.
     setup = transparent and any(
         _WAIT_NOTE.fullmatch(s.strip()) or _FLOW_NOTE.search(s)
-        for block in _copy_blocks(body) for s in _sentences(block))
+        for block in _copy_blocks(body, skip_controls=True) for s in _sentences(block))
+    local = _separate_controls(body, keep_headings)
     return visible, login, local, setup
 
 
