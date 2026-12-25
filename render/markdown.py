@@ -8,6 +8,30 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def access_markdown(audit):
+    """Use the same entry observations as HTML. Never quote the response body."""
+    from diagnose.access import LABELS, NOTICE_REASONS
+    lines = ["# 访问与正文可读性", "", audit["summary"] + "。未评分。", ""]
+    entries = [o for o in audit["observations"] if not o.get("simulated")
+               and o.get("is_target", o.get("url") == audit["url"])]
+    for item in entries:
+        code = item.get("status")
+        status = code if type(code) is int and 100 <= code <= 599 else "未测"
+        label = LABELS.get(item.get("state"), "待核")
+        reasons = [f for f in item.get("features") or [] if f in
+                   (*NOTICE_REASONS.values(),
+                    "登录限制", "挑战脚本标记", "透明验证表单与可见操作提示", "Location 指向验证路径")]
+        for name in ("sg-captcha", "cf-mitigated"):
+            if (item.get("headers") or {}).get(name) == "challenge":
+                reasons.append(name + " 标记为 challenge")
+        if not reasons and item.get("features") and item.get("state") in ("suspected", "challenge"):
+            reasons.append("响应含验证提示")
+        lines.append(" · ".join([f"- 入口 HTTP {status}", label, *reasons]))
+    if not entries:
+        lines.append("- 入口 HTTP 未测")
+    return "\n".join(lines) + "\n"
+
+
 def render_markdown(report, output_path=None) -> str:
     lines = []
     a = lines.append

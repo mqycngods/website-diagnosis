@@ -429,25 +429,54 @@ def _independent_copy(body, *, gate, local, login):
     return any(_content_blocks(body, gate=gate, login=login, local=local))
 
 
+NOTICE_REASONS = {"denied": "页面明确提示拒绝访问且无权查看",
+                  "limited": "页面明确提示请求过多且已超限"}
+
+
+# Consume only known notice clauses. Unmatched prose (including a tutorial
+# quoting the complete message) prevents a page-level refusal classification.
+_NOTICE_PART = re.compile(
+    r"(?P<deny>(?:http )?(?:403 )?access denied)"
+    r"|(?P<permission>you (?:do not|don t) (?:currently )?have permission "
+    r"to access this (?:page|resource|site|url))"
+    r"|(?P<limit>(?:http )?(?:429 )?too many requests)"
+    r"|(?P<quota>rate limit exceeded|you have exceeded (?:the |your )?rate limit)"
+    r"|(?P<retry>(?:please )?try again (?:later|in \d+ (?:seconds?|minutes?)))"
+    r"|(?P<reference>(?:reference|request) (?:id|number) \w+)"
+)
+
+
 def restriction_notice(text, title="", *, extracted=False):
-    """Require the whole body (optionally headed by the title) to be a notice."""
+    """Require both the notice and its explanation, in either order."""
     def words(value):
-        return " ".join(re.findall(r"\w+", value.casefold())) if isinstance(value, str) else ""
+        if not isinstance(value, str):
+            return ""
+        # Keep an opaque reference as one token. Never return it as evidence.
+        value = re.sub(r"\b((?:reference|request)\s+(?:id|number))\b\s*[:#]?\s*"
+                       r"[\w]+(?:[.-]\w+)*", r"\1 id", value.casefold())
+        return " ".join(re.findall(r"\w+", value))
 
     body, heading = words(text), words(title)
     if not body:
         return None
-    forms = {body, heading + " " + body}
-    # Historical text_content may start with the document title.
+    forms = [body, heading + " " + body]
     if extracted and heading and body.startswith(heading + " "):
-        forms.add(body[len(heading) + 1:])
+        forms.append(body[len(heading) + 1:])
     for copy in forms:
-        if re.fullmatch(r"(?:403 )?access denied you (?:do not|don t) have permission "
-                        r"to access this (?:page|resource|site)", copy):
-            return "denied", "页面明确提示拒绝访问且无权查看"
-        if re.fullmatch(r"(?:429 )?too many requests rate limit exceeded"
-                        r"(?: please try again later)?", copy):
-            return "limited", "页面明确提示请求过多且已超限"
+        parts = set()
+        pos = 0
+        while pos < len(copy):
+            match = _NOTICE_PART.match(copy, pos)
+            if not match or copy[match.end():match.end() + 1] not in ("", " "):
+                break
+            parts.add(match.lastgroup)
+            pos = match.end() + 1
+        else:
+            parts.difference_update(("reference", "retry"))
+            if parts == {"deny", "permission"}:
+                return "denied", NOTICE_REASONS["denied"]
+            if parts == {"limit", "quota"}:
+                return "limited", NOTICE_REASONS["limited"]
     return None
 
 

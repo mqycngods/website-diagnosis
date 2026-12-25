@@ -12,7 +12,7 @@ from .cache import FileCache
 from .context import date_samples, identity, number_samples, page_key, readable_sample
 from .evidence import Evidence
 from .fetch import fetch_page
-from .scope import Scope, link_id, target
+from .scope import Scope, link_id, local_key, target
 
 MODES = {"page": "单页", "standard": "标准", "deep": "深度"}
 WORK = ("fetch", "articles", "pages", "robots", "bots", "technical", "schema",
@@ -47,8 +47,20 @@ def load(work, single=False):
     if not work.is_dir():
         raise ValueError("采集目录不存在")
     from render.build import _load
-    return {name: _load(work, name + ".json") for name in WORK
+    data = {name: _load(work, name + ".json") for name in WORK
             if (not single or name in {"fetch", "access", "bots"}) and (work / (name + ".json")).is_file()}
+    # Old supplemental selections could restart numbering after a retained
+    # page. The display path and two numbers cannot prove distinct queries.
+    if not single and not data.get("access", {}).get("match_batch"):
+        retained = [data.get("fetch"), *(data.get("pages", {}).get("found") or {}).values()]
+        uncertain = {public_url(p.get("url")) for p in retained if isinstance(p, dict)
+                     and p.get("has_query") is not False and not isinstance(identity(p)[1], str)}
+        for group in ("pages", "product_pages"):
+            for row in data.get("articles", {}).get(group) or []:
+                if (isinstance(row, dict) and type(identity(row)[1]) is int
+                        and public_url(row.get("url")) in uncertain):
+                    row["identity_pending"] = True
+    return data
 
 
 # A site word can qualify a single link. It cannot by itself grant a crawl.
@@ -479,7 +491,7 @@ def deep_checks(e, args, page, data, pages, captured, scope):
 
     ledger = data.get("access", {})
     saved = ledger.get("supplemental", [])
-    batch = ledger.get("batch")
+    key = local_key(args.work, ledger) if args.subdomain else None
     ids = ledger.get("link_ids", {})
 
     def reach(destination, kind, label, permitted):
@@ -487,9 +499,9 @@ def deep_checks(e, args, page, data, pages, captured, scope):
         if kind == "subdomain":
             if scope:
                 number = len(scope.link_ids) + 1
-                scope.link_ids[str(number)] = link_id(scope.batch, destination)
-            elif batch:
-                identity = link_id(batch, destination)
+                scope.link_ids[str(number)] = link_id(scope.match_key, destination)
+            elif key:
+                identity = link_id(key, destination)
                 matches = [r for r in saved if r["key"] == kind
                            and ids.get(str(r.get("sample"))) == identity]
                 if len(matches) == 1:

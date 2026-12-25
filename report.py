@@ -86,7 +86,10 @@ def _fetch_urls_into(articles: dict, article_urls: list, product_urls: list, exi
                     cache[key] = dict(_err(f"抓取失败：{e}"), url=url)
                 time.sleep(delay)
             elif key[1]:
-                active_scope.get().identify(cache[key])
+                scope = active_scope.get()
+                if key in scope.retained_raw:
+                    cache[key] = dict(cache[key], retained_copy=True)
+                scope.identify(cache[key])
             articles[group].append(cache[key])
 
 
@@ -247,15 +250,39 @@ def cmd_render(work_dir: Path, domain: str, url: str, output: Path, fmt: str = "
                                      indent=2, default=str), encoding="utf-8")
         print(f"[render] JSON 已生成：{output}")
     elif fmt == "markdown":
-        from render.markdown import render_markdown
+        from render.markdown import access_markdown, render_markdown
         if report:
             render_markdown(report, output)
         else:
-            output.write_text("# 访问与正文可读性\n\n" + audit["summary"] + "。未评分。\n", encoding="utf-8")
+            output.write_text(access_markdown(audit), encoding="utf-8")
         print(f"[render] Markdown 已生成：{output}")
     else:
         output.write_text(html(audit, report), encoding="utf-8")
         print(f"[render] 报告已生成：{output}")
+
+
+def _match_retained(scope, work, ledger, retained, choices):
+    """Only an original address or a private comparison can prove equality."""
+    from diagnose.scope import link_id, local_key
+    key = local_key(work, ledger)
+    tags = ledger.get("query_ids") or {}
+    for page in retained:
+        if not isinstance(page, dict) or page.get("has_query") is False:
+            continue
+        path, original = identity(page)
+        if isinstance(original, str):
+            # A legacy retained URL still has its query. The unredacted
+            # cache hit must not become a second, numbered copy on disk.
+            scope.retained_raw.add((path, original))
+            continue
+        tag = tags.get(str(original)) if original else None
+        if not key or not tag:
+            scope.pending_paths.add(path)
+            continue
+        for url in choices:
+            address = page_key(url)
+            if address[0] == path and address[1] and link_id(key, url) == tag:
+                scope.reserved[address] = original
 
 
 def cmd_fetch_sampled(work_dir: Path):
@@ -306,23 +333,32 @@ def cmd_fetch_sampled(work_dir: Path):
     prior = [p for group in ("pages", "product_pages") for p in samples.get(group, [])]
     prior = [p for p in prior + retained if isinstance(p, dict)]
     existing = {identity(p): p for p in prior if readable_sample(p, page["url"])}
-    hidden_paths = {public_url(p["url"]) for p in prior if p.get("query_sample")}
-    hidden_paths.update(public_url(link.get("url")) for link in page.get("internal_links") or []
-                        if isinstance(link, dict) and link.get("has_query"))
-    for url in article_urls + product_urls:
+    ledger = previous_access["observations"]
+    hidden_paths = {public_url(o.get("url")) for o in ledger
+                    if o.get("sample") or o.get("previous_sample") or o.get("has_query")
+                    or page_key(o.get("url"))[1]}
+    for p in prior:
+        if identity(p)[1] or p.get("has_query") or (p.get("access") or {}).get("sample"):
+            hidden_paths.add(public_url(p.get("url")))
+        for link in p.get("internal_links") or []:
+            if isinstance(link, dict) and (link.get("has_query") or page_key(link.get("url"))[1]):
+                hidden_paths.add(public_url(link.get("url")))
+    choices = article_urls + product_urls
+    for url in choices:
         key = page_key(url)
-        if not key[1] and key[0] in hidden_paths and key not in existing:
+        if not key[1] and key[0] in hidden_paths and existing.get(key, {}).get("has_query") is not False:
             raise ValueError("该样本地址已隐藏查询参数，请提供原始链接")
     # A replacement selection has its own order. Keep old observations but
     # do not attach their numbers to different queries in the new selection.
     reserved = {p["query_sample"] for p in retained if isinstance(p, dict) and p.get("query_sample")}
     replaced = {(public_url(p["url"]), p["query_sample"]) for p in prior
                 if p.get("query_sample") and p["query_sample"] not in reserved}
-    for obs in previous_access["observations"]:
-        if (obs.get("url"), obs.get("sample")) in replaced and not obs.get("is_target"):
+    for obs in ledger:
+        if (public_url(obs.get("url")), obs.get("sample")) in replaced and not obs.get("is_target"):
             obs["previous_sample"] = obs.pop("sample")
     with Scope(page.get("url", "")).activate() as scope:
         scope.sample_offset = max(reserved, default=0)
+        _match_retained(scope, work_dir, previous_access, retained, choices)
         _fetch_urls_into(articles, article_urls, product_urls, existing)
         scope.persist(work_dir, previous_access)
     _write(work_dir, "articles.json", articles)

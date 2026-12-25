@@ -30,7 +30,8 @@ def readable_sample(page, homepage):
         return False
     status = page.get("status_code")
     access = page.get("access") or {}
-    if (status not in (200, 203) or page.get("error") or page.get("challenge_detected")
+    if (page.get("identity_pending") or page.get("retained_copy")
+            or status not in (200, 203) or page.get("error") or page.get("challenge_detected")
             or page.get("truncated_body") or page.get("full_document") is False
             or not isinstance(access, dict) or access.get("state", "normal") != "normal"
             or access.get("status", status) not in (200, 203)):

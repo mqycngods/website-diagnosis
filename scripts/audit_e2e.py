@@ -1202,6 +1202,55 @@ for stage in ("collected", "supplemented"):
     assert not requests and not attempts and "do-not-export" not in str(r)
     assert all("do-not-export" not in f.read_text() for f in work.glob("*.json") if f.name != "agent_picks.json")
 
+# A request reference is not independent copy. Show the observed status even
+# when the words on the page describe a different HTTP status.
+for name, text, state in (
+    ("reference", "Access denied. You do not currently have permission to access this URL. Reference ID: a4b2.", "denied"),
+    ("retry", "Please try again later. HTTP 429 Too many requests. Rate limit exceeded. Request ID: a4b2.", "limited"),
+    ("heading", "<h1>Access denied</h1>Access denied. You do not have permission to access this page.", "denied"),
+    ("steps", "Turn the lamp on. Too many requests. Rate limit exceeded.", "normal"),
+):
+    fixtures[base] = (200, "<html><body>" + text + "</body></html>", {})
+    requests.clear()
+    result = audit(name, "--url", base, "--allow-network", "--mode", "deep", "--probe-bots")
+    assert result["observations"][0]["state"] == state
+    if state != "normal":
+        assert len(requests) == 1 and result["score"] is None
+        md = out / name / "legacy.md"
+        requests.clear()
+        cli("render", out / name / "work", "--url", base, "--domain", "example.test",
+            "--format", "markdown", "--output", md)
+        assert "HTTP 200" in md.read_text() and "a4b2" not in md.read_text() and not requests
+
+# A later selection cannot turn a redacted display path back into a request.
+fixtures[article] = (200, document("A lamp guide."), {})
+fixtures[base] = (200, document(), {})
+audit("replace", "--url", base, "--allow-network")
+work = out / "replace/work"
+for links in ([left], [article], [right], [article]):
+    save(work / "agent_picks.json", {"articles": links})
+    cli("fetch-sampled", work)
+save(work / "agent_picks.json", {"articles": [right], "products": [path.replace("example.test", "EXAMPLE.TEST:443") + "#part"]})
+snapshot = {f: f.read_bytes() for f in work.iterdir()}
+requests.clear()
+cli("fetch-sampled", work, reject=True)
+assert not requests and snapshot == {f: f.read_bytes() for f in work.iterdir()}
+
+# Equal content does not prove equal identity. A retained entry and a new
+# selection of that entry count once even if the response changed.
+for name, choice, count in (("retained", left, 2), ("different", right, 3)):
+    fixtures[left] = fixtures[right] = (200, document("The same paragraph."), {})
+    audit(name, "--url", left, "--allow-network")
+    work = out / name / "work"
+    fixtures[left] = (200, document("Updated text."), {})
+    save(work / "agent_picks.json", {"articles": [article, choice], "products": [choice]})
+    cli("fetch-sampled", work)
+    requests.clear()
+    replay = audit(name + "-replay", "--work", work)
+    assert not requests and replay["readable_pages"] == count
+    assert sum(row["key"] == "reading" for row in replay["checks"]) == count
+    assert "do-not-export" not in str(replay)
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

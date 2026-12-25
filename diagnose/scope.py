@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import stat
+import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from requests.structures import CaseInsensitiveDict
@@ -84,9 +88,36 @@ def _request(url, headers, timeout):
         conn.close()
 
 
-def link_id(batch, destination):
-    """Batch-local equality check. Only the ledger needs this digest."""
-    return hashlib.sha256((batch + "\n" + urldefrag(destination).url).encode()).hexdigest()
+def _local_path(work, batch):
+    # Bind the private comparison key to this collection and this directory.
+    # A copied work file must not grant access to the original comparison key.
+    info = work.stat()
+    local = f"{work.resolve()}:{info.st_dev}:{info.st_ino}:{batch}"
+    return Path(tempfile.gettempdir()) / ("audit-" + hashlib.sha256(local.encode()).hexdigest())
+
+
+def local_key(work, ledger):
+    batch = ledger.get("match_batch")
+    if os.name != "posix" or not work or not isinstance(batch, str) or not re.fullmatch("[0-9a-f]{32}", batch):
+        return None
+    try:
+        fd = os.open(_local_path(work, batch), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and not info.st_mode & 0o077 and info.st_size == 32):
+                key = os.read(fd, 32)
+                return key if len(key) == 32 else None
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return None
+
+
+def link_id(key, destination):
+    """Compare canonical addresses without exporting a guessable URL digest."""
+    return hmac.digest(key, json.dumps(page_key(destination)).encode(), "sha256").hex()
 
 
 class Scope:
@@ -100,29 +131,57 @@ class Scope:
         self.observations = {}
         self.outputs = {}
         self.query_samples = {}
+        self.reserved = {}
+        self.retained_raw = set()
         self.sample_offset = 0
+        self.pending_paths = set()
         self.batch = os.urandom(16).hex()
+        self.match_key = os.urandom(32)
+        self._saved_key = False
         self.link_ids = {}
         self.requests = 0
         self.brand_lookup = False
 
     def identify(self, page):
-        """Keep query identity in memory only. Persist an ordinal, never a URL digest."""
+        """Keep a confirmed retained ordinal, otherwise number this selection."""
         key = page_key(page["url"])
-        if key[1]:
-            number = self.query_samples.setdefault(key, self.sample_offset + len(self.query_samples) + 1)
-            page["query_sample"] = number
-            if page.get("access"):
-                page["access"]["sample"] = number
+        if not key[1]:
+            page["has_query"] = False
+            return
+        if key[0] in self.pending_paths:
+            page["identity_pending"] = True
+        if key not in self.query_samples:
+            number = self.reserved.get(key)
+            if not number:
+                number = max([self.sample_offset, *self.query_samples.values()]) + 1
+            self.query_samples[key] = number
+        number = self.query_samples[key]
+        page["query_sample"] = number
+        if page.get("access"):
+            page["access"]["sample"] = number
 
     def persist(self, work, previous=None, checks=()):
         """Keep the last stage and stop decision with the batch, including supplemental fetches."""
         previous = previous or {}
         ledger = dict(previous, stopped=bool(self.stopped or previous.get("stopped")),
                       observations=[*previous.get("observations", []), *self.observations.values()])
-        if self.link_ids:
-            ledger["batch"] = self.batch
-            ledger["link_ids"] = self.link_ids
+        if self.outputs and os.name == "posix":
+            retained = [self.outputs["fetch"], *(self.outputs["pages"].get("found") or {}).values()]
+            tags = {str(p["query_sample"]): link_id(self.match_key, p["url"])
+                    for p in retained if isinstance(p, dict) and p.get("query_sample")}
+            if tags or self.link_ids:
+                # The CLI persists twice when deep checks follow collection.
+                if not self._saved_key:
+                    try:
+                        path = _local_path(work, self.batch)
+                        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                        with os.fdopen(fd, "wb") as f:
+                            f.write(self.match_key)
+                        self._saved_key = True
+                    except OSError:
+                        pass  # No private storage: leave future matches unconfirmed.
+                if self._saved_key:
+                    ledger.update(match_batch=self.batch, query_ids=tags, link_ids=self.link_ids)
         if checks:
             ledger["supplemental"] = [row for row in checks if row["key"] in
                                       ("privacy", "terms", "subdomain") and row["state"] != "未测"]
@@ -184,6 +243,8 @@ class Scope:
             observation["decoded_chars"] = len(response.text)
             key = page_key(current)
             observation["is_target"] = key == page_key(self.root.geturl())
+            if key[1]:
+                observation["has_query"] = True
             if key in self.query_samples:
                 observation["sample"] = self.query_samples[key]
             self.observations[current, ua] = observation
