@@ -1133,6 +1133,75 @@ assert all("待核" in t and "time_tag" in t and dated["best_date"] in t and "-5
 r, html, md = replay_evidence("age-reliable", {}, {}, pages=[uncertain], product_pages=[dict(sample, url=article)])
 assert r["date_evidence"]["selected"]["sampled_from"] == article
 
+# A successful HTTP status can carry a complete refusal. Exercise transport,
+# persistence, replay and the old renderer, including explicit probe permission.
+for state, body in (
+    ("denied", "<h1>Access DENIED!</h1>You do not have permission to access this page."),
+    ("limited", "429 Too Many <b>Requests</b>. Rate limit exceeded. Please try again later."),
+):
+    fixtures[base] = (200, "<html><body>" + body + "</body></html>", {})
+    for mode in ("page", "standard", "deep"):
+        requests.clear()
+        name = "notice-" + state + "-" + mode
+        flags = ["--probe-bots"] if mode == "deep" else []
+        result = audit(name, "--mode", mode, "--url", base, "--allow-network", *flags)
+        assert len(requests) == 1 and result["stopped"] and not result["readable"]
+        obs = result["observations"][0]
+        assert obs["state"] == state and obs["status"] == 200 and obs["features"] and not obs["simulated"]
+        assert [row["key"] for row in result["checks"]] == ["access"] and result["score"] is None
+        if mode != "page":
+            requests.clear()
+            folder = out / name / "work"
+            replay = audit(name + "-replay", "--mode", mode, "--work", folder)
+            assert replay == result
+            cli("render", folder, "--url", base, "--domain", "example.test", "--format", "json",
+                "--output", out / name / "legacy.json")
+            assert load(out / name / "legacy.json")["audit"]["stopped"] and not requests
+for i, content in enumerate(("Access denied", "How to fix 429 Too Many Requests. Check your server logs.",
+                             "Access Denied. You do not have permission to access this page. "
+                             "<article>Check the permissions on your document before sharing it.</article>")):
+    source = save(f"guide-{i}.json", [response(base, 200, document(content))])
+    assert audit(f"guide-{i}", "--url", base, "--responses", source)["readable"]
+
+for name, url, distinct in (
+    ("case", sample["url"].replace("example.test", "EXAMPLE.TEST:443") + "#more", False),
+    ("port", sample["url"].replace("example.test", "example.test:8443"), True),
+    ("path", sample["url"] + "/", True),
+    ("http", sample["url"].replace("https:", "http:"), True),
+):
+    r, _, _ = replay_evidence("address-" + name, {"freshness": no_date}, {},
+                              pages=[undated], product_pages=[dict(undated, url=url)])
+    assert r["audit"]["readable_pages"] == 2 + distinct
+    assert any(b["key"] == "no_machine_readable_date" for b in r["p0_blockers"]) == distinct
+
+# Two raw links share their public path. No request should ever target an
+# address obtained by stripping a query during storage or sampling.
+path = base + "guides/lighting"
+left, right = (path + "?edition=do-not-export-" + suffix for suffix in ("a", "b"))
+fixtures[base] = (200, document(f'<a href="{left}">Guide</a><a href="{right}">Guide</a>'), {})
+fixtures[left] = (200, document("Indirect light reduces glare."), {})
+fixtures[right] = (200, document("Point the lamp at the page."), {})
+requests.clear()
+live = audit("editions", "--url", base, "--allow-network")
+assert [u for u, _ in requests if u.startswith(path)] == [left, right]
+work = out / "editions/work"
+for stage in ("collected", "supplemented"):
+    if stage == "supplemented":
+        picks = save(work / "agent_picks.json", {"articles": [left, right], "products": [left]})
+        raw = picks.read_bytes()
+        cli("fetch-sampled", work)
+        assert picks.read_bytes() == raw and all(u != path for u, _ in requests)
+    requests.clear()
+    replay = audit(stage, "--work", work)
+    assert replay["readable_pages"] == live["readable_pages"] == 3
+    assert {row["sample"] for row in replay["checks"] if row["key"] == "reading" and row["url"] == path} == {1, 2}
+    cli("render", work, "--url", base, "--domain", "example.test", "--format", "json", "--output", out / (stage + ".json"))
+    r = load(out / (stage + ".json"))
+    assert r["audit"] == replay and {s["sample"] for s in r["date_evidence"]["samples"]} == {1, 2}
+    assert any(b["key"] == "no_machine_readable_date" for b in r["p0_blockers"])
+    assert not requests and not attempts and "do-not-export" not in str(r)
+    assert all("do-not-export" not in f.read_text() for f in work.glob("*.json") if f.name != "agent_picks.json")
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

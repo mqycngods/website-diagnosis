@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from diagnose.access import public_data, public_url
 from diagnose.scope import active_scope
+from diagnose.context import identity, page_key, readable_sample
 from diagnose import bots as bots_mod
 from diagnose import citability as cit_mod
 from diagnose import fetch as fetch_mod
@@ -74,28 +75,19 @@ def _fetch_urls_into(articles: dict, article_urls: list, product_urls: list, exi
     delay = float(cfg("crawler.polite_delay", 1))
     articles["sampled"] = article_urls
     articles["sampled_products"] = product_urls
-    for u in article_urls:
-        if existing and u in existing:
-            articles["pages"].append(existing[u])
-            continue
-        try:
-            articles["pages"].append(fetch_mod.fetch_page(u))
-        except Exception as e:
-            err = _err(f"抓取失败：{e}")
-            err["url"] = u
-            articles["pages"].append(err)
-        time.sleep(delay)  # 礼貌限速
-    for u in product_urls:
-        if existing and u in existing:
-            articles["product_pages"].append(existing[u])
-            continue
-        try:
-            articles["product_pages"].append(fetch_mod.fetch_page(u))
-        except Exception as e:
-            err = _err(f"抓取失败：{e}")
-            err["url"] = u
-            articles["product_pages"].append(err)
-        time.sleep(delay)
+    cache = dict(existing or {})
+    for group, urls in (("pages", article_urls), ("product_pages", product_urls)):
+        for url in urls:
+            key = page_key(url)
+            if key not in cache:
+                try:
+                    cache[key] = fetch_mod.fetch_page(url)
+                except Exception as e:
+                    cache[key] = dict(_err(f"抓取失败：{e}"), url=url)
+                time.sleep(delay)
+            elif key[1]:
+                active_scope.get().identify(cache[key])
+            articles[group].append(cache[key])
 
 
 def _build_analysis(page: dict, articles: dict, pages_audit: dict = None) -> tuple:
@@ -301,14 +293,36 @@ def cmd_fetch_sampled(work_dir: Path):
     bots_file = work_dir / "bots.json"
     previous_access = (read(access_file) if access_file.exists() else
                        {"observations": old_observations(page, read(bots_file) if bots_file.exists() else {})})
-    if previous_access.get("stopped") or any(
+    if previous_access.get("stopped") or old_observations(page, {})[0]["state"] in STOP or any(
             o.get("state") in STOP or o.get("status") == 503 for o in previous_access["observations"]):
         raise ValueError("已有访问受限记录，停止补抓")
     previous = work_dir / "articles.json"
     samples = read(previous) if previous.exists() else {}
-    existing = {p["url"]: p for key in ("pages", "product_pages") for p in samples.get(key, [])
-                if p.get("url") and not p.get("error")}
+    # Match only original addresses. A display path does not authorize a
+    # new request and cannot stand in for a previously redacted query.
+    pages_file = work_dir / "pages.json"
+    pages_audit = read(pages_file) if pages_file.exists() else {}
+    retained = [page, *(pages_audit.get("found") or {}).values()]
+    prior = [p for group in ("pages", "product_pages") for p in samples.get(group, [])]
+    prior = [p for p in prior + retained if isinstance(p, dict)]
+    existing = {identity(p): p for p in prior if readable_sample(p, page["url"])}
+    hidden_paths = {public_url(p["url"]) for p in prior if p.get("query_sample")}
+    hidden_paths.update(public_url(link.get("url")) for link in page.get("internal_links") or []
+                        if isinstance(link, dict) and link.get("has_query"))
+    for url in article_urls + product_urls:
+        key = page_key(url)
+        if not key[1] and key[0] in hidden_paths and key not in existing:
+            raise ValueError("该样本地址已隐藏查询参数，请提供原始链接")
+    # A replacement selection has its own order. Keep old observations but
+    # do not attach their numbers to different queries in the new selection.
+    reserved = {p["query_sample"] for p in retained if isinstance(p, dict) and p.get("query_sample")}
+    replaced = {(public_url(p["url"]), p["query_sample"]) for p in prior
+                if p.get("query_sample") and p["query_sample"] not in reserved}
+    for obs in previous_access["observations"]:
+        if (obs.get("url"), obs.get("sample")) in replaced and not obs.get("is_target"):
+            obs["previous_sample"] = obs.pop("sample")
     with Scope(page.get("url", "")).activate() as scope:
+        scope.sample_offset = max(reserved, default=0)
         _fetch_urls_into(articles, article_urls, product_urls, existing)
         scope.persist(work_dir, previous_access)
     _write(work_dir, "articles.json", articles)
@@ -321,9 +335,6 @@ def cmd_fetch_sampled(work_dir: Path):
 
     # 补抓完后重建 signals + issues（功能页数据若已采集则一并进入）
     try:
-        pages_file = work_dir / "pages.json"
-        pages_audit = (json.loads(pages_file.read_text(encoding="utf-8"))
-                       if pages_file.exists() else None)
         signals, issues = _build_analysis(page, articles, pages_audit)
         _write(work_dir, "signals.json", signals)
         _write(work_dir, "issues.json", issues)

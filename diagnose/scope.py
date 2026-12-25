@@ -17,6 +17,7 @@ from requests.structures import CaseInsensitiveDict
 
 from .access import classify, public_url, restricted_path, STOP
 from .cache import CachedResponse, MemoryCache
+from .context import page_key
 
 active_scope = ContextVar("audit_scope", default=None)
 
@@ -98,10 +99,21 @@ class Scope:
         self.last_response = {}
         self.observations = {}
         self.outputs = {}
+        self.query_samples = {}
+        self.sample_offset = 0
         self.batch = os.urandom(16).hex()
         self.link_ids = {}
         self.requests = 0
         self.brand_lookup = False
+
+    def identify(self, page):
+        """Keep query identity in memory only. Persist an ordinal, never a URL digest."""
+        key = page_key(page["url"])
+        if key[1]:
+            number = self.query_samples.setdefault(key, self.sample_offset + len(self.query_samples) + 1)
+            page["query_sample"] = number
+            if page.get("access"):
+                page["access"]["sample"] = number
 
     def persist(self, work, previous=None, checks=()):
         """Keep the last stage and stop decision with the batch, including supplemental fetches."""
@@ -170,7 +182,10 @@ class Scope:
                                    observed_at=getattr(response, "observed_at", None))
             # probe_bots compares decoded text, not the wire size or rendered text.
             observation["decoded_chars"] = len(response.text)
-            observation["is_target"] = current == self.root.geturl()
+            key = page_key(current)
+            observation["is_target"] = key == page_key(self.root.geturl())
+            if key in self.query_samples:
+                observation["sample"] = self.query_samples[key]
             self.observations[current, ua] = observation
             self.last_response[url, ua] = observation
             response.access = observation

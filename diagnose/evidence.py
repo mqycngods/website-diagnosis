@@ -7,6 +7,7 @@ from collections import Counter
 from urllib.parse import unquote, urljoin, urlsplit
 
 from .access import public_url
+from .context import page_key
 from .sampling import ARTICLE_PATH, PRODUCT_PATH
 
 ARTICLE = {"Article", "BlogPosting", "NewsArticle"}
@@ -35,10 +36,18 @@ def same_language(one, two):
 
 
 class Evidence:
-    def __init__(self):
-        self.rows = {}
+    def __init__(self, rows=None, sample=None):
+        self.rows = {} if rows is None else rows
+        self.sample = sample
+
+    def for_page(self, page):
+        """Bind the sample before inserting checks that share a display URL."""
+        number = page.get("sample_number") or (page.get("access") or {}).get("sample")
+        return Evidence(self.rows, number)
 
     def add(self, url, key, title, state, value, action, verify, *, sample=None):
+        if sample is None:
+            sample = self.sample
         identity = (url, key, sample)
         if identity not in self.rows:
             self.rows[identity] = dict(url=public_url(url), key=key, title=title, state=state,
@@ -183,7 +192,7 @@ class Evidence:
                      "确认是否有其他语言版本。", "复查已有语言样本。")
         for link in alternates:
             destination = urljoin(url, link["href"])
-            other = pages.get(destination) or {}
+            other = pages.get(page_key(destination)) or {}
             reverse = other.get("alternates")
             back = [l["lang"] for l in reverse or [] if urljoin(destination, l["href"]) == url]
             lang = link["lang"]

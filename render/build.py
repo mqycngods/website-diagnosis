@@ -388,7 +388,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     technical = _technical_evidence(technical)
     fetch = dated_page(fetch)
     if samples is None:
-        samples = date_samples(articles, fetch.get("url") or url)
+        samples = date_samples(articles, fetch.get("url") or url, fetch.get("query_sample"))
     dates = derive_site_freshness(fetch, samples)
     date_state = dates["state"]
 

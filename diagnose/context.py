@@ -3,14 +3,31 @@ from __future__ import annotations
 
 from collections import Counter
 from html import escape
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import urlsplit
 
-from .access import STOP, classify, public_url
+from .access import STOP, classify, public_url, restriction_notice
 from .freshness import _parse_date, age_tier
 
 
-def _readable_sample(page: dict) -> bool:
-    """A saved normal label cannot override a restricted response or an empty body."""
+def page_key(url, query_sample=None):
+    """Match raw URLs before redaction, or use a saved batch ordinal after it."""
+    public = public_url(url)
+    query = urlsplit(url).query if public else ""
+    ordinal = query_sample if type(query_sample) is int and query_sample > 0 else None
+    return public, query or ordinal
+
+
+def identity(page):
+    return page_key(page.get("url"), page.get("query_sample"))
+
+
+def readable_sample(page, homepage):
+    """Qualify each response before merging functional, saved or sampled pages."""
+    if not isinstance(page, dict) or not isinstance(page.get("url"), str):
+        return False
+    url = page["url"]
+    if not public_url(url) or urlsplit(url).hostname != urlsplit(homepage).hostname:
+        return False
     status = page.get("status_code")
     access = page.get("access") or {}
     if (status not in (200, 203) or page.get("error") or page.get("challenge_detected")
@@ -32,6 +49,8 @@ def _readable_sample(page: dict) -> bool:
         if content is None:
             continue
         if not isinstance(content, str) or not content.strip():
+            return False
+        if key == "text_content" and restriction_notice(content, page.get("title"), extracted=True):
             return False
         html = content if key == "html" else "<body>" + escape(content) + "</body>"
         if classify(page["url"], status, text=html)["state"] != "normal":
@@ -75,7 +94,7 @@ def _date_rank(record):
     return (1, 0) if age is None else (0, age)
 
 
-def date_samples(articles: dict, homepage: str) -> list[dict]:
+def date_samples(articles: dict, homepage: str, home_sample=None) -> list[dict]:
     """Filter and merge by original response identity before removing query strings."""
     if not isinstance(articles, dict) or articles.get("error"):
         return []
@@ -85,22 +104,36 @@ def date_samples(articles: dict, homepage: str) -> list[dict]:
         if not isinstance(rows, list):
             continue
         for page in rows:
-            if not isinstance(page, dict) or not isinstance(page.get("url"), str):
+            if not readable_sample(page, homepage):
                 continue
-            url = page["url"]
-            if not public_url(url) or urlsplit(url).hostname != urlsplit(homepage).hostname:
-                continue
-            key = urldefrag(url).url
-            if key == urldefrag(homepage).url or not _readable_sample(page):
+            key = identity(page)
+            if key == page_key(homepage, home_sample):
                 continue
             page = dated_page(page)
             prior = samples.get(key)
             if prior is None or _date_rank(page.get("freshness", {})) < _date_rank(prior.get("freshness", {})):
                 samples[key] = page
-    # Only ambiguous display paths need a number. Share it with audit checks.
-    paths = Counter(public_url(url) for url in [homepage, *samples])
-    return [dict(page, sample_number=i) if paths[public_url(url)] > 1 else page
-            for i, (url, page) in enumerate(samples.items(), 1)]
+    return number_samples(list(samples.values()), homepage, home_sample)
+
+
+def number_samples(rows, homepage, home_sample):
+    """Distinguish equal display paths without reconstructing a missing query."""
+    paths = Counter([public_url(homepage), *(public_url(p["url"]) for p in rows)])
+    assigned = {}
+    for p in rows:
+        number = p.get("query_sample") or p.get("sample_number") or (p.get("access") or {}).get("sample")
+        if type(number) is int and number > 0:
+            assigned[identity(p)] = number
+    reserved = home_sample if type(home_sample) is int and home_sample > 0 else 0
+    next_number = max([reserved, *assigned.values()]) + 1
+    result = []
+    for page in rows:
+        key = identity(page)
+        if key not in assigned and paths[key[0]] > 1:
+            assigned[key] = next_number
+            next_number += 1
+        result.append(dict(page, sample_number=assigned[key]) if key in assigned else page)
+    return result
 
 
 def derive_site_freshness(fetch: dict, samples: list[dict]) -> dict:

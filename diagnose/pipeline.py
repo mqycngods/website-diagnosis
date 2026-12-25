@@ -433,7 +433,7 @@ def analyze(fetch_page: dict, articles: dict, pages_audit: dict,
     try:
         from .blockers import compute_p0_blockers
         from .context import date_samples, dated_page
-        samples = date_samples(articles, fetch_page.get("url") or url or "")
+        samples = date_samples(articles, fetch_page.get("url") or url or "", fetch_page.get("query_sample"))
         out["p0_blockers"] = compute_p0_blockers(
             fetch=dated_page(fetch_page), bots=bots or {}, schema=schema,
             issues=issues, articles={"pages": samples}, robots=robots)

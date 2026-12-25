@@ -7,9 +7,9 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urldefrag, urljoin, urlsplit
 
-from .access import STOP, classify, public_data, public_url
+from .access import LABELS, STOP, classify, public_data, public_url, restriction_notice
 from .cache import FileCache
-from .context import date_samples
+from .context import date_samples, identity, number_samples, page_key, readable_sample
 from .evidence import Evidence
 from .fetch import fetch_page
 from .scope import Scope, link_id, target
@@ -180,7 +180,7 @@ def recorded(samples, root, single, allowed):
                 or not isinstance(raw.get("text"), (str, type(None)))):
             raise ValueError("响应字段类型不正确")
         url = raw["url"]
-        if not public_url(url) or (single and url != root):
+        if not public_url(url) or (single and page_key(url) != page_key(root)):
             continue
         if urlsplit(url).hostname != urlsplit(root).hostname and url not in allowed:
             continue
@@ -188,10 +188,12 @@ def recorded(samples, root, single, allowed):
         obs = classify(url, raw.get("status"), raw.get("headers"), raw.get("text"),
                        ua=raw.get("ua", "浏览器 UA"), observed_at=raw.get("observed_at"),
                        size=raw.get("bytes"), simulated=simulated)
-        obs["is_target"] = url == root
-        obs["sample"] = ids.setdefault(url, len(ids) + 1)
+        obs["is_target"] = page_key(url) == page_key(root)
+        obs["sample"] = ids.setdefault(page_key(url), len(ids) + 1)
         observations.append(obs)
-        if simulated or url in pages:
+        if obs["is_target"]:
+            url = root
+        if simulated or (url in pages and readable_sample(pages[url], root)):
             continue
         p = {"url": url}
         if obs["state"] == "normal":
@@ -204,7 +206,9 @@ def recorded(samples, root, single, allowed):
 
 
 def usable(page):
-    return bool(page and not (page.get("error") or page.get("challenge_detected")
+    text = (page or {}).get("text_content")
+    return bool(page and (text is None or isinstance(text, str) and text.strip())
+                and not (page.get("error") or page.get("challenge_detected")
                 or page.get("truncated_body") or page.get("full_document") is False)
                 and page.get("status_code") in (None, 200, 203)
                 and (page.get("access") or {}).get("state", "normal") == "normal"
@@ -220,7 +224,19 @@ def old_observations(page, bots):
                           observed_at=page.get("observed_at"))
         if not obs or direct["state"] in STOP:
             obs = direct
-    if obs["state"] != "challenge" and (page.get("challenge_detected") or page.get("truncated_body")):
+    # The old collector sometimes kept only the title and extracted text.
+    text = page.get("text_content")
+    status = page.get("status_code") if page.get("status_code") is not None else obs.get("status")
+    if obs["state"] not in STOP and status in (None, 200, 203):
+        notice = restriction_notice(text, page.get("title"), extracted=True)
+        if notice:
+            state, feature = notice
+            # Preserve wire measurements if available. Never size synthetic HTML.
+            obs = dict(obs, state=state, label=LABELS[state], features=[feature],
+                       url=public_url(url), status=status, headers=obs.get("headers", {}),
+                       ua=obs.get("ua", "浏览器"), simulated=False,
+                       visible_chars=len(" ".join(text.split())))
+    if obs["state"] not in STOP and (page.get("challenge_detected") or page.get("truncated_body")):
         obs = dict(obs, state="suspected", label="疑似挑战或响应不完整")
     result = [dict(obs, is_target=True)]
     baseline = bots.get("baseline") or {}
@@ -252,7 +268,7 @@ def batch_observations(page, data):
         return old_observations(page, {} if "access" in data else data.get("bots", {}))
     # Old fetch files may have headers but lack a per-response access record.
     # Do not infer identity from a display path shared by different queries.
-    if not (page.get("headers") or page.get("html") or page.get("challenge_detected")
+    if not (page.get("headers") or page.get("html") or page.get("text_content") or page.get("challenge_detected")
             or (page.get("access") or {}).get("state") in STOP):
         return saved
     direct = old_observations(page, {})[0]
@@ -262,11 +278,14 @@ def batch_observations(page, data):
                if not o.get("simulated") and o.get("is_target") is not False
                and o.get("url") == direct["url"] and o["state"] == direct["state"]]
     if len(matches) != 1:
-        return [direct, *saved]
+        # Do not report a stale "normal" target alongside its refusal.
+        return [direct, *(o for o in saved if not (o.get("is_target") and not o.get("simulated")
+                                                   and o.get("state") == "normal"))]
     index = matches[0]
     saved = list(saved)
     row = saved[index]
-    saved[index] = dict(row, is_target=True, headers={**row.get("headers", {}), **direct["headers"]})
+    saved[index] = dict(row, is_target=True, headers={**row.get("headers", {}), **direct.get("headers", {})},
+                        features=direct.get("features") or row.get("features", []))
     return saved
 
 
@@ -451,11 +470,12 @@ def deep_checks(e, args, page, data, pages, captured, scope):
         performance = {}
     e.performance(page.get("final_url") or root, performance)
     for p in pages.values():
-        e.languages(p, pages)
+        checks = e.for_page(p)
+        checks.languages(p, pages)
         chain = p.get("redirects")
-        e.add(p["url"], "redirects", "重定向链与最终地址", "观察" if chain else "未测",
-              {"链": chain, "最终地址": p.get("final_url") if chain else None},
-              "核对协议、主机、尾斜线和语言落点。", "复查每跳状态和 Location，超出范围即停。")
+        checks.add(p["url"], "redirects", "重定向链与最终地址", "观察" if chain else "未测",
+                   {"链": chain, "最终地址": p.get("final_url") if chain else None},
+                   "核对协议、主机、尾斜线和语言落点。", "复查每跳状态和 Location，超出范围即停。")
 
     ledger = data.get("access", {})
     saved = ledger.get("supplemental", [])
@@ -482,7 +502,7 @@ def deep_checks(e, args, page, data, pages, captured, scope):
                 if row["key"] == kind and row["url"] == public_url(destination):
                     e.add(destination, kind, label, row["state"], row["value"], row["action"], row["verify"])
                     return
-        sample = captured.get(destination) or pages.get(destination)
+        sample = captured.get(destination) or pages.get(page_key(destination))
         if not sample and permitted and scope and not scope.stopped:
             local = scope if kind != "subdomain" else Scope(destination, scope.cache, single=True)
             with local.activate():
@@ -595,19 +615,22 @@ def assemble(args, mode, page, data, observations, captured, scope):
         for o in observations
     )
     valid = usable(page) and not entry_blocked
-    pages = {root: page} if valid else {}
+    entry = identity(page)
+    pages = {entry: page} if valid else {}
     if site:
-        samples = date_samples(data.get("articles"), root)
-        pages.update((sample["url"], sample) for sample in samples)
+        samples = date_samples(data.get("articles"), root, page.get("query_sample"))
+        pages.update((identity(p), p) for p in samples)
         others = (data.get("pages", {}).get("found") or {}).values()
         for sample in [*others, *captured.values()]:
-            if (usable(sample) and sample.get("url") and sample["url"] != root
-                    and urlsplit(sample["url"]).hostname == urlsplit(root).hostname):
-                pages.setdefault(sample["url"], sample)
+            if readable_sample(sample, root) and identity(sample) != entry:
+                pages.setdefault(identity(sample), sample)
+        numbered = number_samples([p for k, p in pages.items() if k != entry], root, page.get("query_sample"))
+        pages.update((identity(p), p) for p in numbered)
+        samples = [pages[identity(p)] for p in samples]
     for key, sample in pages.items():
-        e.page(sample, intent=args.intent if key == root else "",
-               expected=args.page_type if key == root else "", organization=args.organization_url,
-               single=not site or not data or not valid, deep=mode == "deep")
+        e.for_page(sample).page(
+            sample, intent=args.intent if key == entry else "", expected=args.page_type if key == entry else "",
+            organization=args.organization_url, single=not site or not data or not valid, deep=mode == "deep")
     if valid and mode == "deep" and root:
         deep_checks(e, args, page, data, pages, captured, scope)
         if scope:
@@ -625,11 +648,6 @@ def assemble(args, mode, page, data, observations, captured, scope):
               else "未取得可核实整页，暂停页面检查和评分",
               "按采集时间、路径和测试出口核对站方访问日志及防护事件。" if limited else "请补充完整页面或已获授权的响应。",
               "获准后在同一出口、同一地址和相同 UA 下复测，核对状态与正文。" if limited else "核对原始 HTML 是否包含完整页面结构和可见正文。")
-    for (url, _, _), row in e.rows.items():
-        source = captured.get(url) or pages.get(url) or {}
-        sample = source.get("sample_number") or (source.get("access") or {}).get("sample")
-        if sample is not None:
-            row["sample"] = sample
     counts = Counter(o["label"] for o in observations)
     summary = "，".join(f"{label} {n} 条" for label, n in counts.items()) or "未测"
     if page.get("full_document") is False:

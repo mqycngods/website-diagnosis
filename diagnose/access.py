@@ -44,7 +44,10 @@ def public_url(url):
     try:
         p = urlsplit(url or "")
         if p.scheme in ("https", "http") and p.hostname:
-            return f"{p.scheme}://{p.hostname}{p.path or '/'}"
+            host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+            if p.port not in (None, 443 if p.scheme == "https" else 80):
+                host += f":{p.port}"
+            return f"{p.scheme}://{host}{p.path or '/'}"
     except ValueError:
         pass
     return ""
@@ -426,6 +429,28 @@ def _independent_copy(body, *, gate, local, login):
     return any(_content_blocks(body, gate=gate, login=login, local=local))
 
 
+def restriction_notice(text, title="", *, extracted=False):
+    """Require the whole body (optionally headed by the title) to be a notice."""
+    def words(value):
+        return " ".join(re.findall(r"\w+", value.casefold())) if isinstance(value, str) else ""
+
+    body, heading = words(text), words(title)
+    if not body:
+        return None
+    forms = {body, heading + " " + body}
+    # Historical text_content may start with the document title.
+    if extracted and heading and body.startswith(heading + " "):
+        forms.add(body[len(heading) + 1:])
+    for copy in forms:
+        if re.fullmatch(r"(?:403 )?access denied you (?:do not|don t) have permission "
+                        r"to access this (?:page|resource|site)", copy):
+            return "denied", "页面明确提示拒绝访问且无权查看"
+        if re.fullmatch(r"(?:429 )?too many requests rate limit exceeded"
+                        r"(?: please try again later)?", copy):
+            return "limited", "页面明确提示请求过多且已超限"
+    return None
+
+
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,
              size=None, simulated=False):
     """Header allowlist. Status/length/CDN or an embedded widget alone cannot prove a challenge."""
@@ -454,6 +479,7 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
     substantive = False
     if hint or script or login or setup:
         substantive = _independent_copy(doc.body, gate=bool(gate), local=local or setup, login=login)
+    notice = restriction_notice(visible, title) if status in (None, 200, 203) else None
     flags = []
     location = restricted_path(headers.get("location"))
     if location and location != "login":
@@ -472,6 +498,9 @@ def classify(url, status=None, headers=None, text=None, *, ua="浏览器", obser
         state = "challenge"
     elif status == 429 or (status == 503 and "retry-after" in safe):
         state = "limited"
+    elif notice:
+        state, reason = notice
+        flags.append(reason)
     elif location == "login" or "login" in destinations or (login and not substantive):
         flags.append("登录限制")
         state = "denied"

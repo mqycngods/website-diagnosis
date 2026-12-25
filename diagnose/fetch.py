@@ -267,7 +267,10 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
         for a in soup.find_all("a", href=True):
             href = urljoin(final, a["href"])
             if urlparse(href).netloc == base:
-                result["internal_links"].append({"url": href, "text": a.get_text(strip=True)})
+                link = {"url": href, "text": a.get_text(strip=True)}
+                if urlparse(href).query:
+                    link["has_query"] = True
+                result["internal_links"].append(link)
             elif urlparse(href).scheme in ("http", "https"):
                 result["external_links"].append({"url": href, "text": a.get_text(strip=True)})
 
@@ -328,6 +331,7 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
                     result["access"] = obs
                     result["status_code"] = obs["status"]
                     result["challenge_detected"] = obs["state"] == "challenge"
+            scope.identify(result)
     return result
 
 
