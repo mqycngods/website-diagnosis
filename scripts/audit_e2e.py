@@ -632,6 +632,10 @@ for i, rules in enumerate(("User-agent: *\nDisallow: /  # whole site",
 for control in ("form", "aside"):
     for i, (copy, excerpt) in enumerate((
         ("Your browser requires cookies to proceed.", None),
+        ("Switch cookies on to proceed. This can take a minute.", None),
+        ("This may take several seconds.", None),
+        ("Wait two minutes before mixing.", "Wait two minutes before mixing."),
+        ("It can take a minute. Turn the lamp off.", "Turn the lamp off."),
         ("Open the new window to air the room.", "Open the new window to air the room."),
         ("Allow cookies to continue. Chill the cookies overnight.", "Chill the cookies overnight."),
     )):
@@ -666,6 +670,25 @@ for name in ("bots", "access"):
     save("decoded/work/" + name + ".json", changed)
     assert audit("inconsistent-" + name, "--work", folder)["dimensions"]["platform"] is None
     save("decoded/work/" + name + ".json", original)
+assert not requests and not attempts
+# The policy and baseline still carry measurements without a separate ledger.
+ledger = folder / "access.json"
+ledger.rename(folder / "omitted.json")
+assert audit("local-evidence", "--work", folder)["dimensions"]["platform"] == 60
+for name in ("bots", "robots"):
+    path = folder / (name + ".json")
+    original = load(path)
+    changed = load(path)
+    if name == "bots":
+        changed["baseline"]["length"] += 1
+    else:
+        changed["content"] = changed["content"].rstrip()
+    save(path, changed)
+    report = audit("local-conflict-" + name, "--work", folder)
+    assert report["dimensions"]["platform"] is None
+    assert report["legacy_blockers"] == result["legacy_blockers"] - int(name == "robots")
+    save(path, original)
+(folder / "omitted.json").rename(ledger)
 assert not requests and not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],

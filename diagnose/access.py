@@ -85,7 +85,7 @@ _ACCESS_COPY = re.compile(
     r"\b(?:email|e-mail|account|passcode|code|user ?name|details|access|identity|continue)\b"
     r"|\b(?:select|choose|click|tap|press|drag|solve|complete|check|follow)\b.*"
     r"\b(?:all|each|images?|squares?|tiles?|button|box|slider|confirm|steps?|continue|proceed)\b"
-    r"|稍候|稍等|等待|安全检查|验证|登录|跳转|人机|验证码|密码|拼图"
+    r"|稍候|稍等|安全检查|验证|登录|跳转|人机|验证码|密码|拼图"
     r"|(?:选择|点击|按住|拖动|完成|填写|输入).*(?:图片|按钮|确认|继续|邮箱|账号|帐号|滑块)", re.I)
 
 
@@ -93,26 +93,57 @@ _INSTRUCTIONS = re.compile(
     r"checking your browser|just a moment|(?:please\s+)?verify (?:that )?you are (?:a )?human"
     r"(?:\s+(?:to (?:continue|proceed)|before (?:continuing|proceeding)))?"
     r"|attention required|请完成安全验证|正在验证您的浏览器|安全验证"
-    r"|enable javascript and cookies(?: to continue)?|please wait", re.I)
+    r"|enable javascript and cookies(?: to continue)?"
+    r"|please wait(?![^.!?]*\b(?:before|then)\s+(?!(?:continu|proceed|retry|reload|access)))", re.I)
 
 
 # Look for an operation and its object in the same sentence. A noun like
 # "cookies" or "window" on its own is not evidence of a browser instruction.
 _FLOW_NOTE = re.compile(
-    r"\b(?:enable|accept|turn on|unblock|requires?|activate)\b.*"
+    r"\b(?:turn|switch)\s+(?:(?:the|your|browser|third[ -]party)\s+)*"
+    r"(?:cookies?|javascript)\s+on(?=\s+(?:to|in|before|and|for|then)\b|[.,!;:]|$)"
+    r"|\b(?:enable|accept|turn on|switch on|unblock|requires?|activate)\b.*"
     r"\b(?:cookies?|javascript|browser settings?)\b"
     r"|\b(?:allow|needs?)\s+(?:(?:all|the|your|browser|third[ -]party)\s+)*"
     r"(?:cookies?|javascript)\b(?!\s+to\s+(?!(?:continue|proceed|access|verify|use|view|load|open|be)\b))"
-    r"|\b(?:cookies?|javascript)\b.*\b(?:enabled|disabled|allowed|required|turned on|blocked)\b"
+    r"|\b(?:cookies?|javascript)\b.*\b(?:enabled|disabled|allowed|required|(?:turned|switched) on|blocked)\b"
     r"|\b(?:destination|page|link|window|tab|screen|next step|next stage)\b.*"
     r"\b(?:opens?|appears?|loads?|shortly|continue|proceed)\b"
     r"|\b(?:open|launch|appear|load)\w* in (?:a |an )?(?:new|another|separate) (?:tab|window)\b"
     r"|\b(?:welcome back|your (?:session|account)|access (?:the |your )?account|"
     r"(?:this|our) (?:site|website|service|process)|will (?:open|appear|be taken))\b"
     r"|(?:开启|启用|允许|接受|打开|需要).*(?:浏览器|Cookie|JavaScript)"
-    r"|(?:浏览器|Cookie|JavaScript).*(?:开启|启用|允许|接受|设置)"
+    r"|(?:浏览器|Cookie|JavaScript).*(?:开启|启用|允许|接受|设置|打开)"
     r"|(?:窗口|标签页|目标页).*(?:将|显示|打开|加载)|(?:打开|显示|加载).*(?:窗口|标签页|目标页)"
     r"|欢迎回来|您的(?:账号|账户|会话)|下一步|这里会|本站|即将", re.I)
+
+
+# An estimated wait for an unspecified process is not an independent step.
+# Match the subject and action, not just a unit of time. A timed instruction
+# with its own next action (e.g. "before mixing") stays in the excerpt.
+_WAIT_NOTE = re.compile(
+    r"^(?:(?:this|it|that)(?:\s+(?:step|process|check))?\s+"
+    r"(?:(?:may|might|can|could|will|should)\s+)?(?:(?:only|just|normally|usually|typically)\s+)?"
+    r"(?:takes?|lasts?|needs?|requires?)\s+"
+    r"|(?:please\s+)?(?:wait|allow|give us|hold on)(?:\s+for)?\s+)?"
+    r"(?:(?:a|an|one|two|three|five|ten|few|several|couple of|just|only|another|more|"
+    r"up to|about|around|approximately|[0-9.-]+)\s+)*"
+    r"(?:milliseconds?|seconds?|secs?|minutes?|mins?|moments?|while)"
+    r"(?:\s+(?:to (?:complete|finish|continue|proceed|load)|longer|more|remaining|left))?"
+    r"(?:,?\s+please|\s+before (?:continuing|proceeding|retrying)"
+    r"|\s+while (?:we|your (?:request|browser|connection))\b.*)?[.!…]*$"
+    r"|^(?:请)?等待(?:几|数|约|[一二三四五六七八九十百0-9])+(?:毫秒|秒钟?|分钟?)[。！…]*$"
+    r"|^(?:这|此|该|可能|大约|请|需|预计).*(?:需要|耗时|用时|等候|稍候|等待|约|需)"
+    r".*(?:毫秒|秒钟?|分钟?|片刻)[。！…]*$", re.I)
+
+
+def _flow_sentence(sentence):
+    return (_ACCESS_COPY.search(sentence) or _INSTRUCTIONS.search(sentence)
+            or _FLOW_NOTE.search(sentence) or _WAIT_NOTE.search(sentence.strip()))
+
+
+def _sentences(block):
+    return re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])", block)
 
 
 def _separate_controls(body):
@@ -158,17 +189,20 @@ def _content_blocks(body, *, local, gate, login):
     """Use the same paragraph and sentence boundaries for admission and evidence."""
     if not body:
         return
-    # A heading alone cannot establish that setup instructions are an article.
-    if gate or login or (local and any(_FLOW_NOTE.search(b) for b in _copy_blocks(body))):
+    # A local control alone can coexist with short copy. A separate flow
+    # instruction raises the evidence requirement, just like a gate title.
+    restricted = gate or login or (local and any(
+        _flow_sentence(s) for b in _copy_blocks(body) for s in _sentences(b)))
+    if restricted:
         for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
             tag.decompose()
     main = body.find("main") or body.find("article") or body
     for block in _copy_blocks(main):
         if local or gate or login:
-            sentences = re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])", block)
-            block = "".join(s for s in sentences if not (
-                _ACCESS_COPY.search(s) or _INSTRUCTIONS.search(s) or _FLOW_NOTE.search(s)
-            )).strip()
+            block = "".join(s for s in _sentences(block) if not _flow_sentence(s)).strip()
+        if restricted and (len(re.findall(r"[^\W\d_]+", block)) < 3
+                           and len(re.findall(r"[\u3400-\u9fff]", block)) < 6):
+            continue
         if block:
             yield block
 
@@ -186,12 +220,7 @@ def _independent_copy(body, *, gate, local, login):
     # does not impose a minimum article length on an otherwise ordinary page.
     if not body or (gate and not local):
         return False
-    for block in _content_blocks(body, gate=gate, login=login, local=local):
-        if (local and not gate and not login) or (
-                len(re.findall(r"[^\W\d_]+", block)) >= 3
-                or len(re.findall(r"[\u3400-\u9fff]", block)) >= 6):
-            return True
-    return False
+    return any(_content_blocks(body, gate=gate, login=login, local=local))
 
 
 def classify(url, status=None, headers=None, text=None, *, ua="浏览器", observed_at=None,

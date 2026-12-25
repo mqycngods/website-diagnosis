@@ -265,8 +265,20 @@ def _same_target(data, bots):
     url = data["fetch"].get("url")
     if bots.get("url") and bots["url"] != url:
         return False
+    # The fetch record and probe baseline are independently retained, even
+    # when an older export or a partial work directory has no separate ledger.
+    entry = data["fetch"].get("access") or {}
+    length = (bots.get("baseline") or {}).get("length")
+    if "decoded_chars" in entry:
+        if type(entry["decoded_chars"]) is not int or entry["decoded_chars"] != length:
+            return False
+    elif "visible_chars" in entry:
+        # Visible text gives a lower bound, not the full HTML length.
+        visible = entry["visible_chars"]
+        if type(length) is not int or type(visible) is not int or length < visible:
+            return False
     if "access" not in data:
-        return True  # historical batches stored only comparisons
+        return True
     rows = data["access"].get("observations") or []
     display = public_url(url)
     if not display or not bots.get("url"):
@@ -275,25 +287,32 @@ def _same_target(data, bots):
     # is_target is set before redaction. Equal display paths alone cannot
     # establish that two requests used the same query.
     baseline = [o for o in rows if o.get("simulated") is False and o.get("is_target") is True]
-    if len(baseline) != 1 or baseline[0] != data["fetch"].get("access") or baseline[0].get("status") != 200:
+    if (len(baseline) != 1 or baseline[0] != entry or entry.get("status") != 200
+            or not ("decoded_chars" in entry or "visible_chars" in entry)):
         return False
-    length = (bots.get("baseline") or {}).get("length")
-    entry = baseline[0]
-    if "decoded_chars" in entry:
-        if type(entry["decoded_chars"]) is not int or entry["decoded_chars"] != length:
-            return False
-    else:
-        # Old ledgers lack decoded length. Visible text is a lower bound on
-        # the full HTML, not an exact measurement of it.
-        visible = entry.get("visible_chars")
-        if type(length) is not int or type(visible) is not int or length < visible:
-            return False
     for row in rows:
         if row.get("simulated") or row is baseline[0]:
             if (row.get("url") != display or row.get("is_target") is not True
                     or row.get("state") != "normal" or type(row.get("bytes")) is not int
                     or row["bytes"] <= 0):
                 return False
+    return True
+
+
+def _policy_text_matches(content, source, policy):
+    """Check available same-unit lengths before looking for a separate ledger."""
+    if not isinstance(source, dict) or not isinstance(content, str) or not content:
+        return False
+    public = len(public_data(content, "content"))
+    if "public_chars" in source and public != source["public_chars"]:
+        return False
+    decoded = source.get("decoded_chars")
+    if decoded is not None and len(content) != decoded:
+        # Already redacted text is comparable only to its public length.
+        return (type(decoded) is int and source.get("public_chars") == len(content)
+                and len(content) < decoded)
+    if "visible_chars" in source:
+        return source["visible_chars"] == classify(policy, 200, text=content)["visible_chars"]
     return True
 
 
@@ -307,10 +326,13 @@ def _policy_observed(data, robots):
             return False
         if content and (not isinstance(content, str) or parse_declarations(content)[0] != statuses):
             return False
+    policy = urljoin(public_url(data["fetch"].get("url")), "/robots.txt")
+    source = robots.get("response")
+    if source is not None and not _policy_text_matches(content, source, policy):
+        return False
     if "access" not in data:
         return True
     rows = data["access"].get("observations") or []
-    policy = urljoin(public_url(data["fetch"].get("url")), "/robots.txt")
     declarations = [o for o in rows if o.get("url") == policy and o.get("simulated") is False]
     if len(declarations) != 1 or robots.get("url") != policy:
         return False
@@ -324,20 +346,11 @@ def _policy_observed(data, robots):
             or row.get("state") != "normal" or type(row.get("bytes")) is not int
             or row["bytes"] <= 0 or not content):
         return False
-    source = robots.get("response")
     if source is not None:
-        if not isinstance(source, dict) or any(
-                type(row.get(key)) is not int or source.get(key) != row[key]
-                for key in ("bytes", "visible_chars", "decoded_chars")):
-            return False
-        # The retained text can be shorter than the decoded response. Apply
-        # the same redaction on initial collection and offline replay.
-        public_chars = len(public_data(content, "content"))
-        if public_chars != source.get("public_chars"):
-            return False
-        if len(content) != source["decoded_chars"]:
-            return public_chars == len(content) < source["decoded_chars"]
-    elif "decoded_chars" in row:
+        return ("public_chars" in source and all(
+            type(row.get(key)) is int and source.get(key) == row[key]
+            for key in ("bytes", "visible_chars", "decoded_chars")))
+    if "decoded_chars" in row:
         return False
     # For older records, compare the retained text using the same visibility
     # rules as collection. Do not assume a particular wire encoding.
