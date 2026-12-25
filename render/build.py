@@ -209,6 +209,28 @@ def _blocker_list(raw) -> list:
     return raw if isinstance(raw, list) else []
 
 
+def _coverage_note(fetch, blocker_error):
+    """Check availability separately from the result of each blocker rule."""
+    missing = []
+    record = fetch if _ok(fetch) else {}
+    status = record.get("status_code")
+    count = record.get("word_count")
+    data = record.get("structured_data")
+    if type(status) is not int or not 200 <= status < 400:
+        missing.append("首页响应")
+    if type(count) is not int or count < 0:
+        missing.append("正文词数")
+    # [] is a measured absence. A missing/non-list field or an invalid block
+    # is not evidence of a completed check. JSON-LD may contain an array.
+    if not isinstance(data, list) or not all(isinstance(block, (dict, list)) for block in data):
+        missing.append("结构化数据记录")
+    if missing:
+        return "前置条件待核。请补齐或核对" + "、".join(missing) + "后重新检查。"
+    if blocker_error:
+        return "前置条件待核。请核对首页记录并重新运行阻塞检查。"
+    return ""
+
+
 def _issues_to_findings(issues: dict) -> list:
     """把分析器产出的 issues 字典转成 findings 列表，输出通顺的分析性中文证据。"""
     if not isinstance(issues, dict):
@@ -655,21 +677,18 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         roadmap = []
         chart_visibility = {}
 
-    # An empty list may mean that the old work directory lacks the inputs
-    # needed for a check. Never present missing coverage as a site-wide pass.
-    p0_assessed = bool(blockers)
+    coverage_note = _coverage_note(fetch, blocker_error)
     if not blockers:
-        p0_assessed = (
-            not blocker_error and _ok(fetch)
-            and isinstance(fetch.get("status_code"), int)
-            and 200 <= fetch["status_code"] < 400
-            and type(fetch.get("word_count")) is int and fetch["word_count"] >= 0
-            and isinstance(fetch.get("structured_data"), list)
-        )
-        executive_summary.p0_blocking_note = (
-            "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。" if p0_assessed else
-            "前置条件待核。请补齐首页响应、正文词数和结构化数据记录后重新检查。"
-        )
+        executive_summary.p0_blocking_note = coverage_note or "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。"
+    elif coverage_note:
+        if any(b.get("confidence") == "deterministic" for b in blockers):
+            # Preserve the established repair priority, including any pending items.
+            executive_summary.p0_blocking_note += " " + coverage_note
+        else:
+            titles = "、".join(b["title"] for b in blockers)
+            executive_summary.p0_blocking_note = (
+                f"{coverage_note} 已有 {len(blockers)} 项疑似阻塞（{titles}），请逐项复核。"
+            )
 
     # ── 构建最终 ReportData ──────────────────────────────────
     report = ReportData(
@@ -688,7 +707,8 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         priority_actions=priority_actions,
         roadmap=roadmap,
         chart_visibility=chart_visibility,
-        p0_blockers=_blocker_list(blockers), p0_assessed=p0_assessed,
+        p0_blockers=_blocker_list(blockers), p0_assessed=not coverage_note,
+        p0_coverage_note=coverage_note,
     )
 
     return report

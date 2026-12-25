@@ -31,8 +31,10 @@
       {% set group = report.priority_actions | selectattr("priority", "equalto", tier) | list %}
       {% if tier == "P0" %}
       <div class="action-tier" id="p0-tier">
-        {% if not review.confirmed and not review.pending and not review.unlinked %}
-          <p>{{ note if not report.p0_assessed else '本次已测范围内无 P0 级行动项。未测项目仍需核对。' }}</p>
+        {% if report.p0_assessed and not review.confirmed and not review.pending and not review.unlinked %}
+          <p>本次已测范围内无 P0 级行动项。未测项目仍需核对。</p>
+        {% elif not report.p0_assessed %}
+          <p>{{ report.p0_coverage_note or '前置条件待核。请核对首页记录。' }}</p>
         {% endif %}
         {% for label, items in [("P0 · 确定阻塞", review.confirmed), ("疑似阻塞 · 待复核", review.pending)] %}
           {% if items %}

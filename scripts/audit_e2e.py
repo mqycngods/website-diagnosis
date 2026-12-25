@@ -916,6 +916,29 @@ for name, body in (
     assert [row["key"] for row in result["checks"]] == ["access"]
 assert not attempts
 
+# An existing blocker is evidence of that issue, not of complete coverage.
+for name, evidence, assessed, keys in (
+    ("partial", {"word_count": 6}, False, {"thin_content"}),
+    ("no-count", {"structured_data": []}, False, {"homepage_zero_jsonld"}),
+    ("known", {"word_count": 6, "structured_data": [{"@type": "Organization"}]}, True, {"thin_content"}),
+    ("both", {"word_count": 6, "structured_data": []}, True, {"thin_content", "homepage_zero_jsonld"}),
+):
+    work = out / ("coverage-" + name)
+    work.mkdir()
+    save(work / "fetch.json", dict(url=base, status_code=200, text_content="A short sample of original text.", **evidence))
+    save(work / "technical.json", dict(https=True, security_score=80, security_matrix=[]))
+    requests.clear()
+    result = audit("check-" + name, "--work", work)
+    cli("render", work, "--url", base, "--domain", "example.test", "--format", "json", "--output", work / "result.json")
+    raw = load(work / "result.json")
+    assert not requests and result["score"] == raw["geo_score"] == 80
+    assert raw["p0_assessed"] is assessed and {b["key"] for b in raw["p0_blockers"]} == keys
+    note = raw["executive_summary"]["p0_blocking_note"]
+    dom = BeautifulSoup((out / ("check-" + name) / "report.html").read_text(encoding="utf-8"), "lxml")
+    assert note in dom.select_one("#p0-gate").text and ("待核" in note) != assessed
+    assert all(b["evidence"] in dom.select_one("#p0-tier").text for b in raw["p0_blockers"])
+assert not attempts
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

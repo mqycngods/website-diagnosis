@@ -121,7 +121,8 @@ class ReportData:
     chart_visibility: dict = field(default_factory=dict)       # 图表显示决策
 
     chart_data: dict = field(default_factory=dict)
-    p0_assessed: bool = False  # 有阻塞证据，或具备判断空清单的首页记录
+    p0_assessed: bool = False  # 首页检查记录完整，与是否命中阻塞分开表示
+    p0_coverage_note: str = ""
 
     @property
     def blocker_review(self):
