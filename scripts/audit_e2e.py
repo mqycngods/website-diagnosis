@@ -764,6 +764,35 @@ for mark, note, body in (
             assert result["readable"] and check(result, "intent")["value"]["可见正文节选"] == passage
             assert load(out / name / "work/citability.json")["all_blocks"][0]["preview"] == passage
 assert not attempts
+
+# Only effective inline declarations hide text. The same visible gate must
+# stop before any site checks, regardless of comments or custom properties.
+for i, style in enumerate(("--display:none", "/*display:none*/", '--hint:";display:none;"',
+                           "display:none;display:inline", "display:no/**/ne")):
+    copy = f"""This may take <span style='{style}'>a few seconds</span>."""
+    hidden = f'<section style="DISPLAY: /*unavailable*/ none"><p>{passage}</p></section>'
+    fixtures[base] = (200, "<html><head><title>Guide</title></head><body><main>"
+                      f"<p>{copy}</p>{hidden}<form>Verify you are human</form></main></body></html>", {})
+    requests.clear()
+    result = audit(f"inline-style-{i}", "--url", base, "--allow-network", "--probe-bots")
+    assert result["observations"][0]["visible_chars"] == len("This may take a few seconds. Verify you are human")
+    assert len(requests) == 1 and result["stopped"] and result["score"] is None
+    assert [c["key"] for c in result["checks"]] == ["access"]
+
+# A removed visible control separates words, but a hidden subtree does not.
+for tag in ("aside", "form"):
+    for i, space in enumerate(("", " ")):
+        gap = f"<{tag}>Verify you are human</{tag}>" + space
+        body = passage.replace("behind your", "be<em>hind</em>" + gap + "your")
+        body = body.replace("lamp", f'la<{tag} style="display:/**/none">skip</{tag}>mp')
+        name = f"control-{tag}-{i}"
+        fixtures[base] = (200, f"<html><head><title>Guide</title></head><body><main>{body}</main></body></html>", {})
+        requests.clear()
+        result = audit(name, "--url", base, "--allow-network")
+        blocks = load(out / name / "work/citability.json")["all_blocks"]
+        assert [(b["content"], b["word_count"]) for b in blocks] == [(passage, 24)]
+        assert check(result, "intent")["value"]["可见正文节选"].replace("\n", " ") == passage
+assert not attempts
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

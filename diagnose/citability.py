@@ -97,6 +97,12 @@ def _iter_blocks(soup):
     """
     # Filter the whole subtree first, including inline children and hidden ancestors.
     remove_hidden(soup)
+    # A visible block boundary survives removal of its UI text. Hidden
+    # controls were pruned first, so they cannot split an inline word.
+    for el in soup.find_all(["br", "nav", "footer", "header", "aside", "form"]):
+        el.replace_with(NavigableString("\n"))
+    for el in soup.find_all(["button", "select", "svg"]):
+        el.decompose()
     for el in soup.find_all(_BLOCK_TAGS):
         if el.name in _NOISE_TAGS or el.find_parent(_NOISE_TAGS):
             continue
@@ -215,13 +221,6 @@ def score_citability(url: str, timeout: int = 30) -> dict:
         return result
 
     soup = BeautifulSoup(resp.text, "lxml")
-    for br in soup.find_all("br"):
-        # <br> 是这个站点唯一的段落分界，保留它才能在长容器里正确切回段落
-        br.replace_with(NavigableString("\n"))
-    for el in soup.find_all(["script", "style", "nav", "footer", "header", "aside", "form",
-                             "button", "select", "svg", "noscript"]):
-        el.decompose()
-
     blocks, cur_h, cur_p = [], "引言", []
     for kind, text in _iter_blocks(soup):
         if kind == "heading":

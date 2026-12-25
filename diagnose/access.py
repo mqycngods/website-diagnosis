@@ -173,12 +173,70 @@ _BLOCKS = frozenset("""
 """.split())
 
 
+# Only inspect literal declarations on the element. Quoted strings and
+# nested values may contain semicolons or text that resembles a property.
+_CSS_PART = re.compile(
+    r"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|\\.|[^/"'\\(){}\[\];]+|.""",
+    re.S)
+_CSS_CLOSE = {"(": ")", "[": "]", "{": "}"}
+_DISPLAY = frozenset("""
+    none contents inline block inline-block flow flow-root list-item flex inline-flex
+    grid inline-grid table inline-table table-row table-cell table-caption table-column
+    table-header-group table-footer-group table-row-group table-column-group ruby
+    ruby-base ruby-text ruby-base-container ruby-text-container -webkit-box -webkit-inline-box
+""".split())
+
+
+def _declarations(style):
+    parts, closing = [], []
+    for token in _CSS_PART.finditer(style):
+        value = token.group()
+        if value in _CSS_CLOSE:
+            closing.append(_CSS_CLOSE[value])
+        elif closing:
+            if value == closing[-1]:
+                closing.pop()
+        elif value == ";":
+            yield "".join(parts)
+            parts.clear()
+            continue
+        # A comment separates tokens: "no/**/ne" is not the keyword "none".
+        parts.append(" " if value.startswith("/*") else value)
+    yield "".join(parts)
+
+
+def _style_hidden(style):
+    """Resolve supported display, visibility and opacity values independently."""
+    rules = {}
+    for declaration in _declarations(style):
+        name, _, raw = declaration.partition(":")
+        name = name.strip().lower()
+        if name not in ("display", "visibility", "opacity"):
+            continue
+        value, bang, suffix = raw.lower().partition("!")
+        if bang and suffix.strip() != "important":
+            continue
+        value = " ".join(value.split())
+        if value in ("initial", "unset", "revert", "inherit", "revert-layer"):
+            hidden = False
+        elif name == "display" and value in _DISPLAY:
+            hidden = value == "none"
+        elif name == "visibility" and value in ("visible", "hidden", "collapse"):
+            hidden = value != "visible"
+        elif name == "opacity" and re.fullmatch(r"[+-]?(?:[0-9]*\.)?[0-9]+(?:e[+-]?[0-9]+)?%?", value):
+            hidden = float(value.rstrip("%")) <= 0
+        else:
+            continue
+        if bang or name not in rules or not rules[name][0]:
+            rules[name] = (bool(bang), hidden)
+    return any(hidden for _, hidden in rules.values())
+
+
 def _hidden(tag):
     # aria-hidden affects the accessibility tree, not visual presentation.
     return (tag.name in {"script", "style", "noscript", "template"}
             or tag.has_attr("hidden")
-            or (tag.has_attr("style") and re.search(
-                r"display\s*:\s*none|visibility\s*:\s*hidden", tag["style"], re.I)))
+            or (tag.has_attr("style") and _style_hidden(tag["style"])))
 
 
 def remove_hidden(root):
