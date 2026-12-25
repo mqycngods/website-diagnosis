@@ -1098,6 +1098,41 @@ for name, pair, expected in (
         assert r["technical"]["llms"][key] is (llms[key] if name == "native" else None)
         assert all(path + " " + label in text for text in (html, md))
 
+# Replay the same dated page with one changed source of access evidence.
+for name, change, readable in (
+    ("header", {"headers": {"sg-captcha": "challenge"}}, False),
+    ("stored", {"access": {"state": "normal", "headers": {"cf-mitigated": "challenge"}}}, False),
+    ("copy", {"text_content": "Verify you are human. This may take a few seconds."}, False),
+    ("html", {"html": "<main>Verify you are human</main>"}, False),
+    ("empty", {"text_content": "  ", "full_document": True}, False),
+    ("older", {"status_code": 203}, True),
+):
+    r, html, md = replay_evidence("readable-" + name, {}, {}, product_pages=[dict(sample, **change)])
+    assert r["audit"]["readable_pages"] == 1 + readable
+    assert len(r["date_evidence"]["samples"]) == int(readable)
+    assert all(("time_tag" in t) == readable for t in (html, md))
+
+undated = dict(sample, freshness=no_date)
+for name, other, distinct in (
+    ("repeat", undated, False),
+    ("entry", dict(undated, url=base), False),
+    ("query", dict(undated, url=sample["url"] + "?option=blue"), True),
+    ("another", dict(undated, url=article), True),
+):
+    r, html, md = replay_evidence("unique-" + name, {"freshness": no_date}, {},
+                                  pages=[undated], product_pages=[other])
+    assert r["audit"]["readable_pages"] == 2 + distinct
+    assert len(r["date_evidence"]["samples"]) == 1 + distinct
+    assert any(b["key"] == "no_machine_readable_date" for b in r["p0_blockers"]) == distinct
+    assert "option=blue" not in str(r) + html + md
+
+uncertain = dict(sample, freshness=dict(dated, age_days=-55))
+r, html, md = replay_evidence("age-conflict", {}, {}, pages=[uncertain])
+assert r["date_evidence"]["selected"]["age_days"] is None
+assert all("待核" in t and "time_tag" in t and dated["best_date"] in t and "-55" not in t for t in (html, md))
+r, html, md = replay_evidence("age-reliable", {}, {}, pages=[uncertain], product_pages=[dict(sample, url=article)])
+assert r["date_evidence"]["selected"]["sampled_from"] == article
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

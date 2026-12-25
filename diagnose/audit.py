@@ -9,6 +9,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from .access import STOP, classify, public_data, public_url
 from .cache import FileCache
+from .context import date_samples
 from .evidence import Evidence
 from .fetch import fetch_page
 from .scope import Scope, link_id, target
@@ -596,10 +597,10 @@ def assemble(args, mode, page, data, observations, captured, scope):
     valid = usable(page) and not entry_blocked
     pages = {root: page} if valid else {}
     if site:
-        articles = data.get("articles", {})
-        samples = (articles.get("pages") or []) + (articles.get("product_pages") or [])
-        samples += list((data.get("pages", {}).get("found") or {}).values())
-        for sample in samples + list(captured.values()):
+        samples = date_samples(data.get("articles"), root)
+        pages.update((sample["url"], sample) for sample in samples)
+        others = (data.get("pages", {}).get("found") or {}).values()
+        for sample in [*others, *captured.values()]:
             if (usable(sample) and sample.get("url") and sample["url"] != root
                     and urlsplit(sample["url"]).hostname == urlsplit(root).hostname):
                 pages.setdefault(sample["url"], sample)
@@ -614,7 +615,7 @@ def assemble(args, mode, page, data, observations, captured, scope):
     if valid and site and data and root and page is data.get("fetch"):
         clean = site_data(data, observations)
         candidate = build_report_from_dict(public_data(clean), domain=urlsplit(root).hostname,
-                                           url=public_url(root))
+                                           url=public_url(root), samples=public_data(samples))
         if any(c.measured for c in candidate.components):
             report = candidate
     limited = any(o["state"] in STOP for o in observations)
@@ -626,7 +627,7 @@ def assemble(args, mode, page, data, observations, captured, scope):
               "获准后在同一出口、同一地址和相同 UA 下复测，核对状态与正文。" if limited else "核对原始 HTML 是否包含完整页面结构和可见正文。")
     for (url, _, _), row in e.rows.items():
         source = captured.get(url) or pages.get(url) or {}
-        sample = (source.get("access") or {}).get("sample")
+        sample = source.get("sample_number") or (source.get("access") or {}).get("sample")
         if sample is not None:
             row["sample"] = sample
     counts = Counter(o["label"] for o in observations)

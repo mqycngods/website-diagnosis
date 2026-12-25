@@ -66,14 +66,18 @@
         {% endif %}
         {% if report.date_state == "dated" %}
         <p style="margin:6px 0;font-size:13.5px">
-          <span class="dot {{ 'green' if fr.age_days < 90 else 'amber' if fr.age_days < 365 else 'red' }}"></span>
-          {{ "抽样页" if fr.sampled_from else "首页" }}记录日期为 <b>{{ fr.best_date }}</b>（距检查时 {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）
+          {% set color = {'fresh': 'green', 'aging': 'amber', 'stale': 'red', 'very-stale': 'red', 'future-dated': 'red'} %}
+          <span class="dot {{ color.get(fr.tier, 'grey') }}"></span>
+          {{ "抽样页" if fr.sampled_from else "首页" }}{% if fr.sample %} {{ fr.sample }} {% endif %}记录日期为 <b>{{ fr.best_date }}</b>
+          {% if fr.age_pending %}（日期分级与天数不符，距检查时的天数待核）
+          {% elif fr.age_days < 0 %}（日期晚于检查时间，请复核）
+          {% else %}（距检查时 {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）{% endif %}
         </p>
-        {% if fr.sampled_from %}<p style="overflow-wrap:anywhere">抽样页 <a href="{{ fr.sampled_from }}" target="_blank" rel="noopener">{{ fr.sampled_from }}</a></p>{% endif %}
+        {% if fr.sampled_from %}<p style="overflow-wrap:anywhere">抽样页{% if fr.sample %} {{ fr.sample }}{% endif %} <a href="{{ fr.sampled_from }}" target="_blank" rel="noopener">{{ fr.sampled_from }}</a></p>{% endif %}
         <p>日期来源为 {{ fr.source or "未记录" }}。</p>
         {% elif report.date_state == "absent" %}
         {% for sample in report.date_evidence.samples if sample.state == "absent" %}
-        <p style="overflow-wrap:anywhere">抽样页未检测到机器可读日期。页面为 {{ sample.url }}</p>
+        <p style="overflow-wrap:anywhere">抽样页{% if sample.sample %} {{ sample.sample }} {% endif %}未检测到机器可读日期。页面为 {{ sample.url }}</p>
         {% endfor %}
         <p>请核对已检查页面的实际日期及标记。</p>
         {% endif %}

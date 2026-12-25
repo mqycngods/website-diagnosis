@@ -432,9 +432,11 @@ def analyze(fetch_page: dict, articles: dict, pages_audit: dict,
     # P0 阻塞判定（规则同源的唯一来源：报告横幅/执行清单/评分对齐都消费它）
     try:
         from .blockers import compute_p0_blockers
+        from .context import date_samples, dated_page
+        samples = date_samples(articles, fetch_page.get("url") or url or "")
         out["p0_blockers"] = compute_p0_blockers(
-            fetch=fetch_page, bots=bots or {}, schema=schema,
-            issues=issues, articles=articles, robots=robots)
+            fetch=dated_page(fetch_page), bots=bots or {}, schema=schema,
+            issues=issues, articles={"pages": samples}, robots=robots)
     except Exception as e:
         out["p0_blockers"] = _err(f"阻塞判定失败：{e}")
 

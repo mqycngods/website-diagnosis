@@ -60,12 +60,18 @@ def render_markdown(report, output_path=None) -> str:
         a("- 首页未检测到机器可读日期")
     if report.date_state == "dated":
         fr = dates["selected"]
-        where = "抽样页 " + fr["sampled_from"] if fr.get("sampled_from") else "首页"
+        number = f" {fr['sample']}" if fr.get("sample") else ""
+        where = f"抽样页{number} " + fr["sampled_from"] if fr.get("sampled_from") else "首页"
         a(f"- {where} 记录日期 {fr['best_date']}，来源为 {fr.get('source') or '未记录'}")
+        if fr.get("age_pending"):
+            a("- 日期分级与天数不符，距检查时的天数待核。")
+        elif fr["age_days"] < 0:
+            a("- 日期晚于检查时间，请复核。")
     elif report.date_state == "absent":
         for sample in dates["samples"]:
             if sample["state"] == "absent":
-                a(f"- 抽样页未检测到机器可读日期。页面为 {sample['url']}")
+                number = f" {sample['sample']} " if sample.get("sample") else ""
+                a(f"- 抽样页{number}未检测到机器可读日期。页面为 {sample['url']}")
     a("")
 
     if report.findings:

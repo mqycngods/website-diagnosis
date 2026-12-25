@@ -245,27 +245,6 @@ def _technical_evidence(technical):
                 headers_total=len(expected))
 
 
-def _dated_page(page):
-    """Drop placeholders before both article selection and the multi-page date check."""
-    from diagnose.freshness import _parse_date
-
-    if not isinstance(page, dict) or "freshness" not in page:
-        return page
-    page = page.copy()
-    fr = page.pop("freshness")
-    if not _ok(fr):
-        return page
-    # extract_freshness emits a complete record even when it finds no usable date.
-    if fr.get("tier") == "unknown":
-        fields = ("date_published", "date_modified", "best_date", "age_days", "source")
-        if all(k in fr and fr[k] is None for k in fields):
-            page["freshness"] = fr.copy()
-    elif isinstance(fr.get("best_date"), str) and _parse_date(fr["best_date"]):
-        if type(fr.get("age_days")) is int and isinstance(fr.get("tier", ""), str):
-            page["freshness"] = fr.copy()
-    return page
-
-
 def _coverage_note(fetch, blocker_error):
     """Check availability separately from the result of each blocker rule."""
     missing = []
@@ -339,7 +318,7 @@ def build_report(work_dir: Path, domain: str, url: str,
 
 
 def build_report_from_dict(data: dict, domain: str, url: str,
-                           audit_date: str = None) -> ReportData:
+                           audit_date: str = None, *, samples: list[dict] | None = None) -> ReportData:
     """平台工具入口：直接接收 dict（各键对应原 work/*.json 内容）。
 
     与 build_report 完全等价，只是数据来源从文件换成内存对象——
@@ -405,10 +384,11 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                             weakest = min(ratios.items(), key=lambda x: x[1])[0]
                             b["agent_hint"] = DIMENSION_HINTS.get(weakest, "补充具体数字与事实，提高段落自包含性。")
 
-    from diagnose.context import date_samples, derive_site_freshness
+    from diagnose.context import date_samples, dated_page, derive_site_freshness
     technical = _technical_evidence(technical)
-    fetch = _dated_page(fetch)
-    samples = [_dated_page(page) for page in date_samples(articles, url)]
+    fetch = dated_page(fetch)
+    if samples is None:
+        samples = date_samples(articles, fetch.get("url") or url)
     dates = derive_site_freshness(fetch, samples)
     date_state = dates["state"]
 
@@ -739,7 +719,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         roadmap = []
         chart_visibility = {}
 
-    chart_visibility["freshness"] = date_state == "dated"
+    chart_visibility["freshness"] = dates["selected"].get("age_days") is not None
     coverage_note = _coverage_note(fetch, blocker_error)
     if not blockers:
         executive_summary.p0_blocking_note = coverage_note or "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。"
