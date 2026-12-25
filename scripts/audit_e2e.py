@@ -1046,6 +1046,58 @@ for name, matrix, freshness, count, date_state in (
     assert "GEO 总分" not in (work / "markdown").read_text(encoding="utf-8")
 assert not attempts
 
+
+# Compare the same local evidence through audit and the legacy render entry.
+def replay_evidence(name, home, tech, **samples):
+    work = out / ("inputs-" + name)
+    work.mkdir()
+    save(work / "fetch.json", dict(url=base, status_code=200, text_content="A short example.", **home))
+    save(work / "technical.json", dict(https=True, security_score=80, **tech))
+    save(work / "articles.json", samples)
+    requests.clear()
+    result = audit(name, "--work", work)
+    for fmt in ("json", "html", "markdown"):
+        cli("render", work, "--url", base, "--domain", "example.test", "--format", fmt, "--output", work / fmt)
+    report = load(work / "json")
+    html = (work / "html").read_text(encoding="utf-8")
+    assert html == (out / name / "report.html").read_text(encoding="utf-8")
+    assert report["audit"] == result and result["score"] == 80 and result["site_score"] is None
+    assert not requests and not attempts
+    return report, BeautifulSoup(html, "lxml").select_one("#technical").text, (work / "markdown").read_text(encoding="utf-8")
+
+
+sample = dict(url=base + "products/lamp", status_code=200, text_content="An article.", freshness=dated)
+for group in ("pages", "product_pages"):
+    for observed in (True, False):
+        home = {"freshness": no_date} if observed else {}
+        r, html, md = replay_evidence(f"sample-{group}-{observed}", home, {}, **{group: [sample]})
+        assert r["date_state"] == "dated" and r["date_evidence"]["homepage_state"] == ("absent" if observed else "unmeasured")
+        assert not r["fetch"].get("freshness", {}).get("best_date")
+        assert "内容无机器可读日期" not in str(r) + md
+        assert all(sample["url"] in text and "time_tag" in text and dated["best_date"] in text for text in (html, md))
+for key, fields in [("failed", {"status_code": 404}), ("challenge", {"challenge_detected": True})]:
+    r, html, md = replay_evidence("exclude-" + key, {}, {}, pages=[dict(sample, **fields)])
+    assert r["date_state"] == "unmeasured" and "time_tag" not in html + md
+
+for name, first, measured in (
+    ("conflict", dict(headers[0], value="max-age=31536000"), 5),
+    ("invalid", dict(headers[0], value=False), 5),
+    ("legacy", dict(header=headers[0]["header"], present=False), 6),
+):
+    r, html, md = replay_evidence("matrix-" + name, {}, {"security_matrix": [first] + headers[1:]})
+    assert r["technical"]["headers_measured"] == measured and ("全缺" in html) == (measured == 6)
+    assert ("HSTS 缺失" in md) == (measured == 6)
+for name, pair, expected in (
+    ("native", (True, False), ("已发布", "缺失")),
+    ("strings", ("false", "unknown"), ("未测量", "未测量")),
+    ("numbers", (1, 0), ("未测量", "未测量")),
+):
+    llms = dict(zip(("llms_txt", "llms_full_txt"), pair))
+    r, html, md = replay_evidence("resources-" + name, {}, {"llms": llms})
+    for key, path, label in zip(llms, ("/llms.txt", "/llms-full.txt"), expected):
+        assert r["technical"]["llms"][key] is (llms[key] if name == "native" else None)
+        assert all(path + " " + label in text for text in (html, md))
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

@@ -306,7 +306,7 @@ def compute_p0_blockers(*, fetch: dict, bots: dict, schema: dict,
                 if not any(_has_date(p) for p in pages):
                     blockers.append(_blocker(
                         "no_machine_readable_date", "freshness", "时效性准阻塞",
-                        "全站无机器可读日期",
+                        "已测样本均未检测到机器可读日期",
                         f"{len(pages)} 个采样页面均无 dateModified/<time>/Last-Modified",
                         "inferred"))
 

@@ -220,16 +220,27 @@ def _technical_evidence(technical):
     measured = {}
     conflicts = set()
     for row in matrix if isinstance(matrix, list) else []:
-        if not isinstance(row, dict) or type(row.get("present")) is not bool:
+        if not isinstance(row, dict):
             continue
         name = row.get("header")
-        if not isinstance(name, str) or name not in expected:
+        if name not in expected:
             continue
-        if name in measured and measured[name]["present"] != row["present"]:
+        present = row.get("present")
+        if type(present) is not bool:
+            continue
+        # Older records have no value. Current collection stores a string and
+        # derives presence from its truth value, so both fields must agree.
+        if "value" in row and (not isinstance(row["value"], str) or bool(row["value"]) != present):
+            conflicts.add(name)
+        if name in measured and measured[name]["present"] != present:
             conflicts.add(name)
         measured[name] = row
+    raw = technical.get("llms")
+    llms = {key: raw[key] if isinstance(raw, dict) and type(raw.get(key)) is bool else None
+            for key in ("llms_txt", "llms_full_txt")}
     rows = [measured[name] for name in expected if name in measured and name not in conflicts]
-    return dict(technical, security_matrix=rows, headers_measured=len(rows),
+    return dict(technical, security_matrix=rows, headers_measured=len(rows), llms=llms,
+                headers_pending=[name for name in expected if name in conflicts],
                 headers_present=sum(row["present"] for row in rows) if rows else None,
                 headers_total=len(expected))
 
@@ -340,7 +351,6 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     bots = data.get("bots") or {}
     citability = data.get("citability") or {}
     schema = data.get("schema") or {}
-    brand = data.get("brand") or {}
     technical = data.get("technical") or {}
     scores = data.get("scores") or {}   # agent 产出（可缺）
     articles = data.get("articles") or {}
@@ -395,17 +405,12 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                             weakest = min(ratios.items(), key=lambda x: x[1])[0]
                             b["agent_hint"] = DIMENSION_HINTS.get(weakest, "补充具体数字与事实，提高段落自包含性。")
 
-    # 新鲜度是文章级信号：首页无日期时，用最新鲜的抽样文章页代替（派生逻辑在 diagnose/context.py）
-    from diagnose.context import derive_site_freshness
+    from diagnose.context import date_samples, derive_site_freshness
     technical = _technical_evidence(technical)
-    if _ok(articles):
-        articles = dict(articles)
-        for group in ("pages", "product_pages"):
-            if isinstance(articles.get(group), list):
-                articles[group] = [_dated_page(page) for page in articles[group]]
-    fetch = derive_site_freshness(_dated_page(fetch), articles)
-    freshness = fetch.get("freshness")
-    date_state = "unmeasured" if not freshness else "dated" if freshness.get("best_date") else "absent"
+    fetch = _dated_page(fetch)
+    samples = [_dated_page(page) for page in date_samples(articles, url)]
+    dates = derive_site_freshness(fetch, samples)
+    date_state = dates["state"]
 
     # P0 阻塞判定：render 路径同样现算一遍（规则同源），这样没有 analyze
     # 阶段 p0_blockers 的旧数据也能得到确定性口径——横幅的「疑似阻塞」提示
@@ -417,7 +422,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
             from diagnose.blockers import compute_p0_blockers
             blockers = compute_p0_blockers(
                 fetch=fetch, bots=bots, schema=schema, issues=issues,
-                articles=articles, robots=data.get("robots"))
+                articles={"pages": samples}, robots=data.get("robots"))
         except Exception as e:  # 判定失败不阻断渲染，退回 findings 口径
             print(f"[build] ⚠️ P0 阻塞判定失败：{e}", file=sys.stderr)
             blockers = []
@@ -553,7 +558,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         # 兜底 findings 与 agent findings 走同一把 P0 尺子：否则「拦训练类
         # 爬虫」会被硬编码成 Critical，在横幅写「可动工」时冒出 P0 卡。
         # 即便没有 agent scores，blockers 也已在上方由实测数据算好。
-        findings = [f for f in _fallback_findings(citability, bots, schema, fetch, brand)]
+        findings = [f for f in _fallback_findings(citability, bots, schema, fetch, date_state)]
         for f in findings:
             kind = _finding_kind({"title": f.title})
             f.severity = _cap_p0(f.severity, kind, blockers)
@@ -624,12 +629,6 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         for p in bots.get("probes", []):
             p["bot_class_zh"] = ZH_BOT_CLASS.get(p.get("class", ""), p.get("class", ""))
 
-    # 新鲜度 tier 中文伴生
-    if _ok(fetch) and isinstance(fetch.get("freshness"), dict):
-        tier = fetch["freshness"].get("tier")
-        if tier:
-            fetch["freshness"]["tier_zh"] = ZH_FRESHNESS.get(tier, tier)
-
     def _format_date(raw):
         """ISO/RFC 等原始日期串 → YYYY-MM-DD；无法解析时原样返回。"""
         if not raw:
@@ -650,11 +649,14 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                     pass
         return s
 
-    # 新鲜度显示日期统一为 YYYY-MM-DD（报告内唯一展示出口：模板 + 图表 tooltip）
-    if _ok(fetch) and isinstance(fetch.get("freshness"), dict):
-        fr = fetch["freshness"]
-        if fr.get("best_date"):
-            fr["best_date"] = _format_date(fr["best_date"])
+    # Keep the entry page observation separate from the selected sample.
+    for fr in (fetch.get("freshness"), dates["selected"]):
+        if fr:
+            tier = fr.get("tier")
+            if tier:
+                fr["tier_zh"] = ZH_FRESHNESS.get(tier, tier)
+            if fr.get("best_date"):
+                fr["best_date"] = _format_date(fr["best_date"])
 
     # ── 构建客户报告数据层 ──────────────────────────────────
     # 准备 diagnostics 字典
@@ -737,6 +739,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         roadmap = []
         chart_visibility = {}
 
+    chart_visibility["freshness"] = date_state == "dated"
     coverage_note = _coverage_note(fetch, blocker_error)
     if not blockers:
         executive_summary.p0_blocking_note = coverage_note or "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。"
@@ -771,7 +774,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         audit_date=audit_date or date.today().isoformat(),
         geo_score=geo, label=label, label_zh=ZH_LABEL.get(label, label),
         description=score_note or (scores.get("description", "") if _ok(scores) else ""),
-        score_scope=scope, score_note=score_note, date_state=date_state,
+        score_scope=scope, score_note=score_note, date_state=date_state, date_evidence=dates,
         components=comp,
         citability=citability, bots=bots, robots=robots, schema=schema, fetch=fetch,
         brand={}, technical=technical, scores=scores,
@@ -790,7 +793,7 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     return report
 
 
-def _fallback_findings(citability, bots, schema, fetch, brand=None) -> list:
+def _fallback_findings(citability, bots, schema, fetch, date_state) -> list:
     """无 agent scores.json 时，由确定性数据生成中文兜底 findings。"""
     out = []
     if _ok(bots):
@@ -827,16 +830,15 @@ def _fallback_findings(citability, bots, schema, fetch, brand=None) -> list:
             fix="补齐企业官方社交主页、行业目录、企业信息库等 sameAs 链接。",
             confidence="Confirmed", severity="High", layer="domain",
         ))
-    if _ok(fetch):
-        fr = fetch.get("freshness", {})
-        if fr.get("tier") == "unknown":
-            out.append(Finding(
-                title="内容无机器可读日期",
-                evidence="未检测到 dateModified / <time datetime> / Last-Modified。",
-                impact="AI 无法验证内容时效性，倾向引用有明确更新时间的页面。",
-                fix="为内容页添加 <time datetime> 或 Article datePublished/dateModified。",
-                confidence="Confirmed", severity="Medium", layer="template",
-            ))
+    # A template finding maps to the homepage. Sample-only absences cannot justify it.
+    if date_state == "absent" and fetch.get("freshness"):
+        out.append(Finding(
+            title="已测内容无机器可读日期",
+            evidence="在有提取记录的页面中未检测到 dateModified / <time datetime> / Last-Modified。",
+            impact="读者和检索系统难以核实这些页面的更新时间。",
+            fix="核对已测页面的实际发布日期或更新时间，再补充适用的日期标记。",
+            confidence="Confirmed", severity="Medium", layer="template",
+        ))
     sev = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
     out.sort(key=lambda f: sev.get(f.severity, 4))
     return out

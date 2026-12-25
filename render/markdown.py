@@ -47,12 +47,25 @@ def render_markdown(report, output_path=None) -> str:
             a("- 安全响应头未测")
         for row in tech["security_matrix"]:
             a(f"  - {row['header']} {'已配置' if row['present'] else '缺失'}")
+        if tech.get("headers_pending"):
+            a("- 待核响应头 " + "、".join(tech["headers_pending"]) + "。记录冲突或值格式异常。")
+        for key, path in (("llms_txt", "/llms.txt"), ("llms_full_txt", "/llms-full.txt")):
+            value = tech["llms"][key]
+            state = "已发布" if value is True else "缺失" if value is False else "未测量"
+            a(f"- {path} {state}")
+    dates = report.date_evidence
+    if dates.get("homepage_state") == "unmeasured":
+        a("- 首页内容日期未测")
+    elif dates.get("homepage_state") == "absent":
+        a("- 首页未检测到机器可读日期")
     if report.date_state == "dated":
-        a(f"- 记录日期 {report.fetch['freshness']['best_date']}")
+        fr = dates["selected"]
+        where = "抽样页 " + fr["sampled_from"] if fr.get("sampled_from") else "首页"
+        a(f"- {where} 记录日期 {fr['best_date']}，来源为 {fr.get('source') or '未记录'}")
     elif report.date_state == "absent":
-        a("- 未检测到机器可读日期")
-    else:
-        a("- 内容日期未测")
+        for sample in dates["samples"]:
+            if sample["state"] == "absent":
+                a(f"- 抽样页未检测到机器可读日期。页面为 {sample['url']}")
     a("")
 
     if report.findings:

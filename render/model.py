@@ -126,6 +126,7 @@ class ReportData:
     score_scope: str = "site"
     score_note: str = ""
     date_state: str = "unmeasured"
+    date_evidence: dict = field(default_factory=dict)
 
     @property
     def site_score(self):

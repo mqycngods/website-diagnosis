@@ -2,7 +2,7 @@
 <section class="section" id="technical">
   {% set tech = report.technical %}
   {% set llms = tech.get("llms") or {} %}
-  {% set fr = report.fetch.get("freshness") or {} %}
+  {% set fr = report.date_evidence.get("selected") or {} %}
   {# 综合技术分从 components 取（与雷达图/瀑布图同源），security_score 仅为安全头子项分数 #}
   {% set tech_component = report.components | selectattr("key", "equalto", "technical") | first %}
   {% set overall_score = tech_component.score if tech_component and tech_component.measured else none %}
@@ -25,6 +25,7 @@
       {% elif not present %}安全响应头 0/{{ total }} 全缺
       {% else %}安全头 {{ present }}/{{ total }} 已配置{% endif %}
     </h3>
+    {% if tech.headers_pending %}<p>待核响应头 {{ tech.headers_pending | join("、") }}。记录冲突或值格式异常，未计入已测项。</p>{% endif %}
     {% if missing %}<p>请核对矩阵中标记为缺失的 {{ missing }} 项，按站点需要配置后复测。</p>{% endif %}
   </div>
 
@@ -39,7 +40,7 @@
           <tr>
             <td style="font-family:var(--mono);font-size:11px">{{ h.header }}</td>
             <td>{% if h.present %}<span class="dot green"></span>已配置{% else %}<span class="dot red"></span>缺失{% endif %}</td>
-            <td>{{ h.points }}</td>
+            <td>{{ h.points if h.points is number else "—" }}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -49,26 +50,32 @@
     <div class="chart-card">
       <header><h3>llms.txt 状态</h3><small>新兴规范 · 非计分信号</small></header>
       <div class="pad">
-        <p style="margin:8px 0;font-size:13.5px">{% if llms.llms_txt %}<span class="dot green"></span>{% else %}<span class="dot grey"></span>{% endif %}/llms.txt {{ "已发布" if llms.llms_txt else "缺失" if llms.llms_txt is sameas false else "未测量" }}</p>
-        <p style="margin:8px 0;font-size:13.5px">{% if llms.llms_full_txt %}<span class="dot green"></span>{% else %}<span class="dot grey"></span>{% endif %}/llms-full.txt {{ "已发布" if llms.llms_full_txt else "缺失" if llms.llms_full_txt is sameas false else "未测量" }}</p>
+        {% for path, value in [("/llms.txt", llms.llms_txt), ("/llms-full.txt", llms.llms_full_txt)] %}
+        <p style="margin:8px 0;font-size:13.5px"><span class="dot {{ 'green' if value is sameas true else 'grey' }}"></span>{{ path }} {{ "已发布" if value is sameas true else "缺失" if value is sameas false else "未测量" }}</p>
+        {% endfor %}
         <p style="font-size:12px;color:var(--muted);margin-top:12px">llms.txt 是面向 AI 的内容指南，类似 robots.txt。对开发者向站点有用；目前非引用杠杆。</p>
       </div>
     </div>
     <div class="chart-card span2">
       <header><h3>内容新鲜度信号</h3><small>AI 偏好近期更新的内容 · 90 天内为新鲜 · 365 天以上为陈旧</small></header>
       <div class="pad">
+        {% if report.date_evidence.homepage_state == "unmeasured" %}
+        <p>首页内容日期未测。</p>
+        {% elif report.date_evidence.homepage_state == "absent" %}
+        <p>首页未检测到机器可读日期。</p>
+        {% endif %}
         {% if report.date_state == "dated" %}
         <p style="margin:6px 0;font-size:13.5px">
           <span class="dot {{ 'green' if fr.age_days < 90 else 'amber' if fr.age_days < 365 else 'red' }}"></span>
-          记录日期为 <b>{{ fr.best_date or "未知" }}</b>（距今 {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）
+          {{ "抽样页" if fr.sampled_from else "首页" }}记录日期为 <b>{{ fr.best_date }}</b>（距检查时 {{ fr.age_days }} 天 · {{ fr.tier_zh or fr.tier }}）
         </p>
-        {% if fr.sampled_from %}<p style="font-size:12px;color:var(--muted);margin:4px 0">首页未提取到可用日期，采用抽样内容页的最近日期。来源为 <a href="{{ fr.sampled_from }}" target="_blank" rel="noopener">{{ fr.sampled_from }}</a></p>{% endif %}
-        <p style="font-size:12px;color:var(--muted);margin:8px 0 0">日期来源为 {{ fr.source or "未记录" }}。</p>
+        {% if fr.sampled_from %}<p style="overflow-wrap:anywhere">抽样页 <a href="{{ fr.sampled_from }}" target="_blank" rel="noopener">{{ fr.sampled_from }}</a></p>{% endif %}
+        <p>日期来源为 {{ fr.source or "未记录" }}。</p>
         {% elif report.date_state == "absent" %}
-        <p style="margin:6px 0;font-size:13.5px"><span class="dot grey"></span>未检测到机器可读日期（dateModified / &lt;time datetime&gt; / Last-Modified）。</p>
-        <p style="font-size:12px;color:var(--muted);margin:8px 0 0">AI 无法验证内容时效性，倾向引用有明确更新时间的页面。建议为内容页添加 Article datePublished / dateModified。</p>
-        {% else %}
-        <p>内容日期未测。缺少可核实的日期提取记录。</p>
+        {% for sample in report.date_evidence.samples if sample.state == "absent" %}
+        <p style="overflow-wrap:anywhere">抽样页未检测到机器可读日期。页面为 {{ sample.url }}</p>
+        {% endfor %}
+        <p>请核对已检查页面的实际日期及标记。</p>
         {% endif %}
       </div>
     </div>
