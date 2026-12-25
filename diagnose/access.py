@@ -67,21 +67,24 @@ _URL_IN_TEXT = re.compile(r"""((?:https?://|/)[^\s"'<>()?]*)\?[^\s"'<>()]*""", r
 _REFERENCE = re.compile(
     r"\b((?:reference|request)\s+(?:id|number))\b"
     # A sentence ending in the label cannot claim the next block.
-    r"(?:\s*[:#][\s:#]*|[^\S\r\n]+(?=[\w.:-]*\d))"
+    # Leave padding after a hash available to the marked-prefix rule.
+    r"(?:\s*[:#][\s:#]*?|[^\S\r\n]+(?=[\w.:-]*\d))"
     r"(?P<value>"
     # A full stop may end a sentence. Across blocks, accept only a marked
     # alphabetic prefix and a separate, long numeric line as a dotted ID.
-    r"(?<=#)[a-z]+\.[ \t]*\n\s*\d{6,}(?=[ \t]*(?:\n|\Z))"
+    r"(?<=#)[^\S\r\n]*[a-z]+\.[^\S\r\n]*\r?\n\s*\d{6,}(?=\.?[^\S\r\n]*(?:\r?\n|\Z))"
     # A wrapped continuation needs a digit, possibly after another segment.
     # Stop before a new sentence instead of accepting an arbitrary next word.
     r"|\w+(?:[.:-]\w+|(?:\s+[-:]\s*|[-:]\s+)"
-    r"(?=(?:[a-z_]+\s*[-:]\s*)*[a-z_]*\d)\w+)*"
+    # A dot may join consecutive segments but cannot introduce a new line.
+    r"(?=(?:[a-z_]+(?:\.|\s*[-:]\s*))*[a-z_]*\d)\w+)*"
     r")", re.I)
 
 
 _FIELD_LABEL = re.compile(
     r"^[^\S\r\n]*(?:reference|request)[^\S\r\n]+(?:id|number)[^\S\r\n]*\r?\n"
-    r"(?=\s*(?=[\w.:-]*\d)\w+(?:[.:-]\w+)*[^\S\r\n]*\r?$)", re.I | re.M)
+    # Sentence punctuation can follow the field without belonging to it.
+    r"(?=\s*(?=[\w.:-]*\d)\w+(?:[.:-]\w+)*\.?[^\S\r\n]*\r?$)", re.I | re.M)
 
 
 def _reference_text(text):

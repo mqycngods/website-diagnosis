@@ -1538,6 +1538,42 @@ for name, fragment, expected, private in (
     assert audit("again-field-" + name, "--url", base, "--allow-network", "--cache-dir", cache) == live
     assert sum(url == base for url, _ in requests) == int(private)
 
+# A line break within an identifier must not change the access decision.
+# A period ending the field belongs to the sentence, not to the value.
+for name, fragment in (
+    ("segment", "<p>Request ID: #TX-</p><h2>B." + serial + "</h2>"),
+    ("inline", "Request ID: #TX-<br>B.<i>R</i>" + serial),
+    ("padded", "<p>Reference ID: # \t TX.</p><div>" + serial + "</div>"),
+    ("field", "<dl><dt>Request Number</dt><dd>B" + serial + ".</dd></dl>"),
+    ("cell", "<table><tr><th>Reference ID</th><td>Q.S" + serial + ".</td></tr></table>"),
+    ("anchor", '<p>Request ID: #TX-</p><a href="/service">Q.Y' + serial + '.</a>'),
+    ("nested", "<p>Request ID: #TX:</p><h2>M.Q." + serial + ".</h2>"),
+):
+    for quoted in (False, True):
+        folder = out / ("wrap-" + name + ("-article" if quoted else "-only"))
+        cache = folder / "cache"
+        notice = "<p>Access denied. You do not have permission to access this page.</p>"
+        body = notice + fragment + ("<p>" + copy + "</p>" if quoted else "")
+        fixtures[base] = (200, "<html><head><title>Service</title></head><body>" + body + "</body></html>", {})
+        requests.clear()
+        live = audit(folder.name, "--url", base, "--allow-network", "--cache-dir", cache)
+        work = folder / "work"
+        assert not any(load(f)["url"] == base for f in cache.glob("*.json"))
+        if quoted:
+            assert live["readable"] and not live["stopped"]
+            page = load(work / "fetch.json")
+            if name in ("field", "cell", "anchor", "nested"):
+                assert "[redacted]." in page["visible_excerpt"]
+            if name == "anchor":
+                assert page["internal_links"][0] == {"url": base + "service", "text": "[redacted]."}
+        else:
+            assert len(requests) == 1 and live["stopped"] and live["score"] is None
+            assert live["observations"][0]["state"] == "denied"
+            assert [z["key"] for z in live["checks"]] == ["access"]
+        requests.clear()
+        assert audit("reuse-" + folder.name, "--work", work) == live
+        assert not requests and all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})
