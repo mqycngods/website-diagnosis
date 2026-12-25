@@ -68,11 +68,54 @@ _REFERENCE = re.compile(
     r"\b((?:reference|request)\s+(?:id|number))\b"
     # Without a separator, require a digit in the immediately following token.
     # A sentence explaining how to locate the ID is still ordinary copy.
-    r"(?:\s*[:#][\s:#]*|\s+(?=[\w.:-]*\d))\w+(?:[.:-]\w+)*", re.I)
+    r"(?:\s*[:#][\s:#]*|\s+(?=[\w.:-]*\d))(?P<value>\w+(?:[.:-]\w+|[-:]\s+\d\w*)*)", re.I)
 
 
-def label_text(tag, separator=""):
+def reference_nodes(root):
+    """Map visible reference spans back to text nodes before extracting fields.
+
+    Inline nodes concatenate, while blocks contribute a space. Retain offsets
+    within each node so unrelated occurrences of the same digits stay intact.
+    """
+    nodes, parts, offset = [], [], 0
+    for run in _text_runs(root):
+        for node in run:
+            nodes.append((offset, node))
+            parts.append(node)
+            offset += len(node)
+        parts.append(" ")
+        offset += 1
+
+    masked = {}
+    index = 0
+    for match in _REFERENCE.finditer("".join(parts)):
+        start, end = match.span("value")
+        while index < len(nodes):
+            pos, node = nodes[index]
+            if pos >= end:
+                break
+            left, right = max(0, start - pos), min(len(node), end - pos)
+            if left < right:
+                text = masked.get(id(node), node)
+                # Keep a parallel, length-preserving view for passage slicing.
+                replacement = re.sub(r"\S", lambda _: "\0", text[left:right])
+                masked[id(node)] = text[:left] + replacement + text[right:]
+            if pos + len(node) >= end:
+                break
+            index += 1
+    return masked
+
+
+def display_text(text):
+    return re.sub(r"\x00+", "[redacted]", text)
+
+
+def label_text(tag, separator="", *, masks=None):
     """Preserve inline boundaries in labelled references until serialization."""
+    if masks:
+        parts = [masks.get(id(node), node) for node in tag.strings]
+        if any("\0" in part for part in parts):
+            return display_text("".join(parts).strip())
     joined = tag.get_text().strip()
     if _REFERENCE.search(joined):
         return joined
@@ -182,9 +225,17 @@ def _sentences(block):
     return re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])", block)
 
 
-def without_instructions(block):
+def without_instructions(block, view=None):
     """Filter complete sentences, keeping independent steps in the same block."""
-    return "".join(s for s in _sentences(block) if not _flow_sentence(s)).strip()
+    if view is None:
+        view = block
+    kept, start = [], 0
+    for sentence in _sentences(block):
+        end = start + len(sentence)
+        if not _flow_sentence(sentence):
+            kept.append(view[start:end])
+        start = end
+    return "".join(kept).strip()
 
 
 # Field values do not identify a verification control. A button or label
@@ -354,7 +405,7 @@ def remove_hidden(root):
             remove_control(tag)
 
 
-def _copy_blocks(root, skip_blocks=(), *, include_transparent=False, skip_controls=False):
+def _text_runs(root, skip_blocks=(), *, include_transparent=False, skip_controls=False):
     """Join source text first. Only block boundaries interrupt an inline run."""
     parts = []
     stack = [None, root] if root else []
@@ -380,17 +431,23 @@ def _copy_blocks(root, skip_blocks=(), *, include_transparent=False, skip_contro
                 if not boundary:
                     continue
         if parts:
-            block = re.sub(r"[ \t\n\r\f]+", " ", "".join(parts)).strip(" ")
-            parts.clear()
-            if block:
-                yield block
+            yield parts
+            parts = []
 
 
-def visible_text(root, *, skip_blocks=()):
-    return " ".join(_copy_blocks(root, skip_blocks))
+def _copy_blocks(root, skip_blocks=(), *, masks=None, **options):
+    for run in _text_runs(root, skip_blocks, **options):
+        text = "".join(masks.get(id(node), node) for node in run) if masks else "".join(run)
+        block = re.sub(r"[ \t\n\r\f]+", " ", text).strip(" ")
+        if block:
+            yield block
 
 
-def _content_blocks(body, *, local, gate, login):
+def visible_text(root, *, skip_blocks=(), masks=None):
+    return " ".join(_copy_blocks(root, skip_blocks, masks=masks))
+
+
+def _content_blocks(body, *, local, gate, login, masks=None):
     """Use the same paragraph and sentence boundaries for admission and evidence."""
     if not body:
         return
@@ -402,14 +459,17 @@ def _content_blocks(body, *, local, gate, login):
         for tag in body.select("h1,h2,h3,h4,h5,h6,button,label"):
             tag.replace_with(Tag(name="br"))
     main = body.find("main") or body.find("article") or body
+    views = _copy_blocks(main, masks=masks) if masks else None
     for block in _copy_blocks(main):
+        view = next(views) if views else block
         if local or gate or login:
+            view = without_instructions(block, view)
             block = without_instructions(block)
         if restricted and (len(re.findall(r"[^\W\d_]+", block)) < 3
                            and len(re.findall(r"[\u3400-\u9fff]", block)) < 6):
             continue
         if block:
-            yield block
+            yield view
 
 
 def _transparent_verification(body):
@@ -449,9 +509,11 @@ def prepare_body(root, *, keep_headings=False):
 
 def visible_excerpt(body, title):
     """Filter controls only on a private copy of the body."""
+    masks = reference_nodes(body)
     _, login, local, setup = prepare_body(body)
     gate = bool(_INSTRUCTIONS.search(title) or _INSTRUCTIONS.search(visible_text(body)))
-    return "\n".join(_content_blocks(body, local=local or setup, gate=gate, login=login))[:1200]
+    blocks = _content_blocks(body, local=local or setup, gate=gate, login=login, masks=masks)
+    return display_text("\n".join(blocks))[:1200]
 
 
 def _independent_copy(body, *, gate, local, login):

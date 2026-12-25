@@ -9,7 +9,8 @@ import re
 
 from bs4 import BeautifulSoup
 
-from .access import label_text, prepare_body, remove_control, visible_text, without_instructions
+from .access import (display_text, label_text, prepare_body, reference_nodes, remove_control,
+                     visible_text, without_instructions)
 from .config import cfg
 from .http_utils import get, is_challenge_page
 
@@ -38,13 +39,13 @@ _BLOCK_SET = set(_BLOCK_TAGS)
 _NOISE_TAGS = {"button", "select", "option", "label", "noscript", "svg", "template"}
 
 
-def _own_text(el) -> str:
+def _own_text(el, masks=None) -> str:
     """只取挂在 el 名下、不属于任何块级后代的文本。
 
     每个文本节点只在「最深的块级祖先」处被取一次，因此全页拼起来不重不漏。
     内联子元素（span/a/strong/br…）整棵取，保证一句被 span 拆开的正文仍然完整。
     """
-    return visible_text(el, skip_blocks=_BLOCK_SET)
+    return visible_text(el, skip_blocks=_BLOCK_SET, masks=masks)
 
 
 def _is_link_soup(el) -> bool:
@@ -66,36 +67,49 @@ def _split_long(text: str, limit: int = 400) -> list:
     用 div 承载正文的站点常把一个栏目的多篇内容全塞进同一个容器，切块器若整块
     送去评分，长度带会直接判 0 分，反而不如按句子还原成可引用的段落。
     """
-    # 有站点把整篇文章渲染进单个文本节点、且句号后不补空格（"...needs.But does"），
-    # 先按「标点紧跟大写字母/数字」补空格，这段文本才算能正常断句
-    text = re.sub(r"(?<=[.!?])(?=[A-Z0-9])", " ", text)
+    return [part for part, _ in _passage_parts(text, text, limit)]
+
+
+def _passage_parts(text, view, limit=400):
+    """Use offsets in the original for both scoring and display, even on repeated sentences."""
+    # Insert missing spaces at the same offsets in both copies.
+    cuts = [0, *(m.start() for m in re.finditer(r"(?<=[.!?])(?=[A-Z0-9])", text)), len(text)]
+    text, view = (" ".join(value[a:b] for a, b in zip(cuts, cuts[1:])) for value in (text, view))
     if _wc(text) <= limit:
-        return [text]
-    # 先按 <br> 转出的换行切，再按句末标点补切
-    pieces = []
-    for line in text.split("\n"):
-        pieces.extend(re.split(r"(?<=[.!?。！？])\s+", line))
-    out, cur = [], ""
-    for s in pieces:
-        s = s.strip()
-        if not s:
+        return [(text, display_text(view))]
+
+    out = []
+    raw = shown = ""
+    start = 0
+    for boundary in re.finditer(r"\n|(?<=[.!?。！？])\s+|\Z", text):
+        piece = text[start:boundary.start()].strip()
+        masked = view[start:boundary.start()].strip()
+        start = boundary.end()
+        if not piece:
             continue
-        if cur and _wc(cur + " " + s) > limit // 2:
-            out.append(cur)
-            cur = s
-        else:
-            cur = f"{cur} {s}".strip()
-    if cur:
-        out.append(cur)
-    return [p for p in out if _wc(p) >= MIN_BLOCK_WORDS] or [text]
+        if raw and _wc(raw + " " + piece) > limit // 2:
+            if _wc(raw) >= MIN_BLOCK_WORDS:
+                out.append((raw, display_text(shown)))
+            raw = shown = ""
+        raw = f"{raw} {piece}".strip()
+        shown = f"{shown} {masked}".strip()
+    if _wc(raw) >= MIN_BLOCK_WORDS:
+        out.append((raw, display_text(shown)))
+    return out or [(text, display_text(view))]
 
 
 def _iter_blocks(soup):
+    for kind, raw, _ in _passage_views(soup):
+        yield kind, raw
+
+
+def _passage_views(soup):
     """按文档顺序产出 (kind, text)，kind 为 'heading' 或 'text'。
 
     不依赖 <p> 标签：正文写在 div/span 里同样能提取。
     """
     # Use the same control boundaries and setup signals as the access check.
+    masks = reference_nodes(soup.body)
     _, login, local, setup = prepare_body(soup, keep_headings=True)
     for el in soup.find_all(["header", "button", "select", "svg", "textarea", "label"]):
         if el.parent is not None:
@@ -106,17 +120,19 @@ def _iter_blocks(soup):
         if el.name in _HEADING_TAGS:
             t = label_text(el, " ")
             if t:
-                yield "heading", t
+                yield "heading", t, label_text(el, " ", masks=masks) if masks else t
             continue
         t = _own_text(el)
+        view = _own_text(el, masks) if masks else t
         if login or local or setup:
+            view = without_instructions(t, view)
             t = without_instructions(t)
         if not t:
             continue
         # 入口列表（导航、链接墙）不是叙述性正文，不参与可引用性评分
         if len(t) > 60 and _is_link_soup(el) and _wc(t) < 120:
             continue
-        yield "text", t
+        yield "text", t, view
 
 
 def _wc(text: str) -> int:
@@ -220,30 +236,28 @@ def score_citability(url: str, timeout: int = 30) -> dict:
         return result
 
     soup = BeautifulSoup(resp.text, "lxml")
-    blocks, cur_h, cur_p = [], "引言", []
-    for kind, text in _iter_blocks(soup):
+    scored, paragraphs = [], []
+    heading = shown_heading = "引言"
+
+    def flush():
+        content = " ".join(raw for raw, _ in paragraphs)
+        if _wc(content) < MIN_BLOCK_WORDS:
+            return
+        view = " ".join(shown for _, shown in paragraphs)
+        for part, shown in _passage_parts(content, view):
+            # All decisions and scores use the original text, never a placeholder.
+            row = _score_passage(part, heading)
+            row.update(heading=shown_heading, content=shown, preview=" ".join(shown.split()[:30]))
+            scored.append(row)
+
+    for kind, text, shown in _passage_views(soup):
         if kind == "heading":
-            if cur_p:
-                combined = " ".join(cur_p)
-                if _wc(combined) >= MIN_BLOCK_WORDS:
-                    blocks.append((cur_h, combined))
-            cur_h, cur_p = text, []
-        else:
-            if _wc(text) >= 5:
-                cur_p.append(text)
-    if cur_p:
-        combined = " ".join(cur_p)
-        if _wc(combined) >= MIN_BLOCK_WORDS:
-            blocks.append((cur_h, combined))
-
-    # 超长块（整块内嵌的文章）按句子还原成段落，否则长度带直接判 0 分
-    expanded = []
-    for heading, content in blocks:
-        for part in _split_long(content):
-            expanded.append((heading, part))
-    blocks = expanded
-
-    scored = [_score_passage(content, heading) for heading, content in blocks]
+            flush()
+            heading, shown_heading = text, shown
+            paragraphs.clear()
+        elif _wc(text) >= 5:
+            paragraphs.append((text, shown))
+    flush()
     if not scored:
         result["errors"].append(f"未找到 {MIN_BLOCK_WORDS} 词以上的内容段落")
         return result

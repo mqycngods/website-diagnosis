@@ -1390,6 +1390,60 @@ for name, text, private in (
     again = audit("again-" + name, "--url", base, "--allow-network", "--cache-dir", cache)
     assert again == live and sum(u == base for u, ua in requests) == int(private)
 
+# Mark only the identifier in its original context. A heading, an anchor
+# or a passage may be extracted independently of its preceding label.
+copy = (" Keep the lamp on a stable table and tilt the shade slightly away from your face. "
+        "Adjust the brightness until the printed page is comfortable to read.")
+for name, fragment, field in (
+    ("service", 'Request ID: <a href="/service">#' + serial + '</a>', "internal_links"),
+    ("trust", 'Reference Number: <a href="/privacy">#AB-' + serial + ':Z</a>', "trust_links"),
+    ("external", 'Re<i>quest</i> Number<b>:</b> <a href="https://other.test/">#<em>' + serial +
+     '</em> Help</a>', "external_links"),
+    ("blocks", '<div>Request ID:</div><h2>#' + serial + '</h2>', "heading_structure"),
+    ("nested", '<p>Reference <b>ID</b>:</p><h2><span>#AB-</span>' + serial[:4] +
+     '<b>' + serial[4:] + '</b>:Z Service</h2>', "heading_structure"),
+    ("measured", '<p>Request ID:</p><h2>#' + serial + ' units</h2>', "heading_structure"),
+    ("plain", '<p>Request Number</p><h2>' + serial + '</h2>', "heading_structure"),
+    ("passage", '<h2>Request ID:</h2><p>#' + serial + copy + '</p>', "citability"),
+):
+    folder = out / ("context-" + name)
+    cache = folder / "cache"
+    fixtures[base] = (200, document(fragment + '<p>' + copy + '</p><h3>Model LT-700</h3>'), {})
+    requests.clear()
+    live = audit(folder.name, "--url", base, "--allow-network", "--cache-dir", cache)
+    assert live["readable"] and not live["stopped"] and sum(u == base for u, _ in requests) == 1
+    work = folder / "work"
+    page = load(work / "fetch.json")
+    assert page["heading_structure"][-1]["text"] == "Model LT-700"
+    if name == "measured":
+        numbers = load(work / "signals.json")["main_page"]["content"]["numbers"]["value"]
+        assert numbers["count"] == 1 and "[redacted]" in numbers["examples"][0]
+    if field == "citability":
+        assert "[redacted]" in load(work / "citability.json")["all_blocks"][0]["content"]
+    else:
+        item = page[field][1 if field == "heading_structure" else 0]
+        assert "[redacted]" in item["text"]
+        if field == "trust_links":
+            assert item["href"] == "/privacy"
+        if name == "external":
+            assert item["url"] == "https://other.test/" and "Help" in item["text"]
+    assert not any(load(f)["url"] == base for f in cache.glob("*.json"))
+    requests.clear()
+    replay = audit("reuse-" + name, "--work", work)
+    for fmt in ("json", "markdown", "html"):
+        cli("render", work, "--url", base, "--domain", "example.test", "--format", fmt,
+            "--output", folder / ("legacy." + fmt))
+    assert not requests and replay == live == load(folder / "legacy.json")["audit"]
+    assert all(serial not in f.read_text() for f in folder.rglob("*") if f.is_file())
+    assert audit("repeat-" + name, "--url", base, "--allow-network", "--cache-dir", cache) == live
+    assert sum(u == base for u, _ in requests) == 1
+
+fixtures[base] = (200, document('<h2>Model #' + serial + '</h2><a href="/service">' + serial +
+                                '</a><p>Find the Request ID in settings.</p>'), {})
+model = audit("ordinary-number", "--url", base, "--allow-network")
+assert serial in check(model, "intent")["value"]["可见正文节选"]
+assert load(out / "ordinary-number/work/fetch.json")["internal_links"][0]["text"] == serial
+
 save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
                       "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
                       "legacy_blockers": deep["legacy_blockers"]})

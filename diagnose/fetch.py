@@ -105,12 +105,13 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
             result["error"] = f"HTTP {resp.status_code}"
             return result
         soup = BeautifulSoup(resp.text, "lxml")
-        result.update(_page_evidence(soup, resp.text, final))
+        from .access import display_text, label_text, public_url, reference_nodes, visible_text
+        masks = reference_nodes(soup.body)
+        result.update(_page_evidence(soup, resp.text, final, masks))
         if (scope or html is not None) and not result["full_document"]:
             result["error"] = "未取得完整 HTML"
             return result
 
-        from .access import label_text, public_url, visible_text
         title = soup.find("title")
         result["title"] = label_text(title) if title else None
 
@@ -127,7 +128,7 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
 
         for level in range(1, 7):
             for h in soup.find_all(f"h{level}"):
-                text = label_text(h)
+                text = label_text(h, masks=masks)
                 result["heading_structure"].append({"level": level, "text": text})
                 if level == 1:
                     result["h1_tags"].append(text)
@@ -258,6 +259,11 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
             el.replace_with(Tag(name="br"))
         text = visible_text(soup)
         result["text_content"] = text
+        if masks:
+            from .signals.content_signals import text_measurements
+            view = visible_text(soup, masks=masks)
+            result["text_content"] = display_text(view)
+            result["text_measurements"] = text_measurements(text, view)
         # 中英文混合口径（中文按字符计）——直接 .split() 会让中文首页的
         # word_count 恒为 1，薄内容判定与 ≥800 词类分析阈值对中文站全部失效。
         from .text_metrics import word_count as _word_count
@@ -271,7 +277,7 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
             parsed = urlparse(href)
             if parsed.scheme not in ("http", "https") or parsed.username is not None:
                 continue
-            link = {"url": href, "text": label_text(a)}
+            link = {"url": href, "text": label_text(a, masks=masks)}
             if origin[1] and urlparse(public_url(href))[:2] == origin:
                 if parsed.query:
                     link["has_query"] = True
@@ -340,7 +346,7 @@ def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
     return result
 
 
-def _page_evidence(soup, raw, final):
+def _page_evidence(soup, raw, final, masks):
     """Keep SEO evidence separate from legacy text and scoring inputs."""
     from copy import deepcopy
     body = deepcopy(soup.body) if soup.body else None
@@ -350,7 +356,7 @@ def _page_evidence(soup, raw, final):
     for a in soup.find_all("a", href=True):
         label = label_text(a, " ")
         if re.search(r"privac|terms|legal|隐私|条款|服務條款|隱私", a["href"] + " " + label, re.I):
-            links.append({"href": a["href"], "text": label})
+            links.append({"href": a["href"], "text": label_text(a, " ", masks=masks)})
     return {
         "final_url": final,
         "full_document": all(re.search(fr"<{tag}\b", raw, re.I) for tag in ("html", "head", "body")),
