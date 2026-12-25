@@ -49,6 +49,7 @@ def _analyze_sitemap(base_url: str, robots_sitemaps: list, timeout: int = 10) ->
     result["reachable"] = True
     result["used_url"] = used_url
     result["url_count"] = len(urls)
+    result["sample_urls"] = [item["url"] for item in urls]
 
     # 最新 lastmod
     lastmods = [u["lastmod"] for u in urls if u.get("lastmod")]

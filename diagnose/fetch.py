@@ -49,7 +49,10 @@ def _needs_baseline_ua_fallback(resp) -> bool:
     return False
 
 
-def fetch_page(url: str, timeout: int = 30) -> dict:
+def fetch_page(url: str, timeout: int = 30, *, html=None) -> dict:
+    from .cache import CachedResponse
+    from .scope import active_scope
+    scope = active_scope.get()
     result = {
         "url": url, "status_code": None, "title": None, "description": None,
         "canonical": None, "meta_tags": {}, "h1_tags": [], "heading_structure": [],
@@ -58,12 +61,13 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
         "freshness": {}, "has_ssr_content": True, "challenge_detected": False,
         "truncated_body": False, "errors": [],
     }
-    if urlparse(url).scheme not in ("http", "https"):
+    if html is None and urlparse(url).scheme not in ("http", "https"):
         result["errors"].append(f"不支持的协议：{url}")
         return result
 
     try:
-        resp = get(url, timeout=timeout)
+        resp = (get(url, timeout=timeout) if html is None
+                else CachedResponse(None, {}, html, url))
         # 基线 UA 回退：默认 Chrome UA 被某些 WAF（如 SiteGround Anti-Bot）按
         # 「过时浏览器特征」误伤返回 502/403 时，依次换 Safari / Firefox 重试，
         # 取第一个拿到正常正文的响应作为基线。注意：只回退到「其他人类浏览器
@@ -71,7 +75,7 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
         # 否则 bots.py 的相似度比对会被污染（被拦页面当基线 → 被拦探针误判放行）。
         # 仅当调用方未显式指定 UA 时才回退（fetch_page 即此场景）；bots.py 的
         # 探针显式传了各自 UA，不进本函数，不受影响。
-        if _needs_baseline_ua_fallback(resp):
+        if scope is None and html is None and _needs_baseline_ua_fallback(resp):
             for ua in _BASELINE_FALLBACK_UAS:
                 if ua == DEFAULT_HEADERS["User-Agent"]:
                     continue
@@ -82,12 +86,29 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
                         f"基线改用回退 UA 抓取成功：{ua[:60]}...")
                     resp = retry
                     break
-        if is_challenge_page(resp.text, resp.status_code):
+        if scope or html is not None:
+            from .access import classify
+            obs = getattr(resp, "access", None) or classify(
+                url, resp.status_code, resp.headers, resp.text, ua="本地 HTML" if html is not None else "浏览器 UA")
+            result["access"] = obs
+            if obs["state"] != "normal":
+                result["error"] = obs["label"]
+                result["status_code"] = resp.status_code
+                return result
+        elif is_challenge_page(resp.text, resp.status_code):
             result["challenge_detected"] = True
         result["status_code"] = resp.status_code
         result["security_headers"] = {h: resp.headers.get(h) for h in SECURITY_HEADERS}
 
+        final = getattr(resp, "url", None) or url
+        if scope and not 200 <= resp.status_code < 300:
+            result["error"] = f"HTTP {resp.status_code}"
+            return result
         soup = BeautifulSoup(resp.text, "lxml")
+        result.update(_page_evidence(soup, resp.text, final))
+        if (scope or html is not None) and not result["full_document"]:
+            result["error"] = "未取得完整 HTML"
+            return result
 
         title = soup.find("title")
         result["title"] = title.get_text(strip=True) if title else None
@@ -239,9 +260,9 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
         from .text_metrics import word_count as _word_count
         result["word_count"] = _word_count(text)
 
-        base = urlparse(url).netloc
+        base = urlparse(final).netloc
         for a in soup.find_all("a", href=True):
-            href = urljoin(url, a["href"])
+            href = urljoin(final, a["href"])
             if urlparse(href).netloc == base:
                 result["internal_links"].append({"url": href, "text": a.get_text(strip=True)})
             elif urlparse(href).scheme in ("http", "https"):
@@ -284,7 +305,7 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
         result["error"] = f"抓取失败：{e}"
     else:
         # 非异常但完全没拿到响应（status_code 仍是 None）同样算抓取失败
-        if result.get("status_code") is None and result.get("errors"):
+        if html is None and result.get("status_code") is None and result.get("errors"):
             result["error"] = result["errors"][-1]
         # status_code == 0 且无错误记录：curl 静默失败（SSL 证书错误 / DNS 解析
         # 失败 / 连接被重置），fetch_failed 永不触发——补一条 error 让 P0 判定
@@ -294,7 +315,47 @@ def fetch_page(url: str, timeout: int = 30) -> dict:
                 and not result.get("errors"):
             result["error"] = "抓取失败：未获取有效响应（status_code=0），疑似 SSL 证书错误或连接被拦截"
             result["errors"].append(result["error"])
+    finally:
+        if scope:
+            key = (url, DEFAULT_HEADERS["User-Agent"])
+            trail = result["redirects"] = scope.paths.get(key, [])
+            if trail:
+                obs = scope.last_response.get(key)
+                if obs:
+                    result["access"] = obs
+                    result["status_code"] = obs["status"]
+                    result["challenge_detected"] = obs["state"] == "challenge"
     return result
+
+
+def _page_evidence(soup, raw, final):
+    """Keep SEO evidence separate from legacy text and scoring inputs."""
+    from copy import deepcopy
+    body = deepcopy(soup.body) if soup.body else None
+    if body:
+        for tag in body.select("script,style,noscript,template,nav,footer,[hidden],[aria-hidden=true],[style]"):
+            if tag.parent is None:
+                continue
+            if tag.has_attr("style") and not (tag.has_attr("hidden") or tag.get("aria-hidden") == "true"):
+                if not re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", tag["style"], re.I):
+                    continue
+            tag.decompose()
+    main = (body.find("main") or body.find("article") or body) if body else None
+    links = []
+    for a in soup.find_all("a", href=True):
+        label = a.get_text(" ", strip=True)
+        if re.search(r"privac|terms|legal|隐私|条款|服務條款|隱私", a["href"] + " " + label, re.I):
+            links.append({"href": a["href"], "text": label})
+    return {
+        "final_url": final,
+        "full_document": all(re.search(fr"<{tag}\b", raw, re.I) for tag in ("html", "head", "body")),
+        "lang": (soup.html or {}).get("lang", ""),
+        "alternates": [{"lang": a["hreflang"], "href": a.get("href", "")}
+                       for a in soup.select('link[rel~=alternate][hreflang]')],
+        "trust_links": links[:40],
+        "visible_excerpt": main.get_text(" ", strip=True)[:1200] if main else "",
+        "jsonld_blocks": len(soup.select('script[type="application/ld+json"]')),
+    }
 
 
 def _validate_jsonld_content(data, result, page_url=None):

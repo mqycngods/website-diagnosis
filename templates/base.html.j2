@@ -458,7 +458,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 </style>
 {% if offline and echarts_js %}
 <script>{{ echarts_js | safe }}</script>
-{% else %}
+{% elif not offline %}
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
 {% endif %}
 </head>
@@ -474,6 +474,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 <div class="layout">
   <aside class="toc">
     <h2>报告目录</h2>
+    {% if audit %}<a href="#audit">访问与页面证据</a>{% endif %}
 
     {# GROUP 01 — EXECUTIVE OVERVIEW #}
     <div class="toc-group">
@@ -505,6 +506,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
   </aside>
 
   <main class="content">
+    {% if audit %}{% include "sections/audit.html.j2" %}{% endif %}
     {# ══════════════════════════════════════════════════════════
        P0 前置修改判定 — 全报告最先看到的结论
        回答：动手前必须先修什么？

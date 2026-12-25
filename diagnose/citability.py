@@ -231,7 +231,8 @@ def score_citability(url: str, timeout: int = 30) -> dict:
         return result
 
     # 拿到的是 WAF 质询页时不能当作「页面没有正文」——否则会把限流误报成内容缺陷
-    if is_challenge_page(resp.text, resp.status_code):
+    from .scope import active_scope
+    if active_scope.get() is None and is_challenge_page(resp.text, resp.status_code):
         result["errors"].append(
             f"抓到 WAF 质询页（HTTP {resp.status_code}），本次未测量，请重跑")
         return result

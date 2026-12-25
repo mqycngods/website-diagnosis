@@ -16,7 +16,7 @@ DEFAULT_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/sitemapindex.xml")
 
 def _walk(sm_url: str, out: list, seen: set, timeout: int, limit: int,
           depth: int, with_lastmod: bool):
-    if depth > 2 or sm_url in seen or len(out) >= limit:
+    if depth > 2 or sm_url in seen or len(seen) >= 12 or len(out) >= limit:
         return
     seen.add(sm_url)
     try:

@@ -1,0 +1,326 @@
+"""Offline CLI acceptance. Run with an empty output path. All samples are synthetic."""
+import json
+import runpy
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from diagnose import scope
+from diagnose.cache import CachedResponse
+from diagnose.crawlers import AI_CRAWLERS
+
+out = Path(sys.argv[1]).resolve()
+out.mkdir(parents=True, exist_ok=False)
+base = "https://example.test/"
+article = base + "guides/light"
+at = "2026-01-01T12:00:00Z"
+requests = []
+runs = []
+attempts = []
+
+
+def offline(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"):
+        attempts.append(event)
+        raise RuntimeError(event)
+
+
+sys.addaudithook(offline)
+time.sleep = lambda seconds: None
+
+
+def save(name, content):
+    path = out / name
+    path.write_text(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+    return path
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cli(*args, reject=False):
+    sys.argv = ["report.py", *map(str, args)]
+    try:
+        runpy.run_path(str(ROOT / "report.py"), run_name="__main__")
+    except SystemExit as exc:
+        assert exc.code == (2 if reject else 0), (args, exc)
+    else:
+        raise AssertionError("CLI did not exit")
+
+
+def audit(name, *params, reject=False):
+    dest = out / name
+    cli("audit", *params, "--out", dest, reject=reject)
+    runs.append(name)
+    if reject:
+        assert not (dest / "report.html").exists()
+        return
+    result = load(dest / "audit.json")
+    rows = result["checks"]
+    assert len({(r["url"], r["key"]) for r in rows}) == len(rows)
+    assert all(r["action"] and r["verify"] for r in rows)
+    html = (dest / "report.html").read_text(encoding="utf-8")
+    assert "访问与正文可读性" in html and "do-not-export" not in html
+    assert '<script src="https:' not in html
+    return result
+
+
+def check(result, key, url=None):
+    return next(x for x in result["checks"] if x["key"] == key and (not url or x["url"] == url))
+
+
+def response(url, status, text="", headers=None, ua=None):
+    return {"url": url, "status": status, "headers": headers or {}, "text": text,
+            "observed_at": at, "ua": ua or "浏览器 UA", "simulated": bool(ua)}
+
+
+def document(content="正文", extra="", lang="en"):
+    return (f'<html lang="{lang}"><head><title>Reading lamps</title>'
+            f'<meta name="description" content="Lamp guide">{extra}</head>'
+            f'<body><main><h1>Reading lamps</h1>{content}</main></body></html>')
+
+
+challenge = '<html><head><meta http-equiv="refresh" content="0;url=/.well-known/sgcaptcha/"></head><body></body></html>'.ljust(168)
+assert len(challenge.encode()) == 168
+denied = [response(base, 202, challenge, {"SG-Captcha": "challenge", "Set-Cookie": "do-not-export"}, ua)
+          for ua in [None, *AI_CRAWLERS]]
+denied_file = save("challenge.json", denied)
+for mode in ("page", "standard", "deep"):
+    r = audit("challenge-" + mode, "--mode", mode, "--url", base, "--responses", denied_file)
+    assert len(r["checks"]) == 1 and r["score"] is None and len(r["observations"]) == 13
+    assert all(o["state"] == "challenge" and o["bytes"] == 168 and o["visible_chars"] == 0
+               and o["headers"] == {"sg-captcha": "challenge"} and o["features"]
+               for o in r["observations"])
+
+cases = [
+    (200, challenge, {}, "challenge"), (403, "", {}, "denied"), (202, "", {}, "unknown"),
+    (429, "", {"Retry-After": "8"}, "limited"), (200, document("Hi"), {"Server": "CDN"}, "normal"),
+    (302, "", {"Location": base}, "redirect"),
+    (200, document('<form><input name="captcha">Verify you are human</form>'), {}, "normal"),
+    (200, "<html><head><title>Just a moment</title></head><body></body></html>", {}, "suspected"),
+    (200, "", {"cf-mitigated": "challenge"}, "challenge"),
+    (200, '<meta http-equiv="refresh" content="0;url=/home">', {}, "redirect"),
+]
+for i, (status, text, headers, expected) in enumerate(cases):
+    sample = save(f"case-{i}.json", [response(base, status, text, headers)])
+    result = audit(f"case-{i}", "--url", base, "--responses", sample)
+    assert result["observations"][0]["state"] == expected, result
+widget = '<form>Verify you are human<input name="email"></form>'
+js = '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>'
+body = "<article><p>" + "Read the independent product guide. " * 26 + "</p></article>"
+for i, content in enumerate((widget + body, body + widget, widget.replace("Verify you are human", "Contact us") + body, widget)):
+    markup = '<html><head>' + js + '</head><body><main>' + content + '</main></body></html>'
+    source = save(f"widget-{i}.json", [response(base, 200, markup)])
+    for mode in ("page", "standard", "deep"):
+        sample = audit(f"widget-{i}-{mode}", "--url", base, "--mode", mode, "--responses", source)
+        assert sample["readable"] == (i < 3)
+        assert sample["observations"][0]["state"] == ("normal" if i < 3 else "challenge")
+        assert (i == 3 and len(sample["checks"]) == 1) or check(sample, "reading")
+for tag in ("div", "main", "article"):
+    markup = (f"<html><head><title>Just a moment</title>{js}</head>"
+              f"<body><{tag}><p>Verify you are human</p></{tag}></body></html>")
+    source = save(f"verify-{tag}.json", [response(base, 200, markup)])
+    for mode in ("page", "standard", "deep"):
+        sample = audit(f"verify-{tag}-{mode}", "--url", base, "--mode", mode, "--responses", source)
+        assert not sample["readable"] and sample["score"] is None
+        assert sample["observations"][0]["state"] == "challenge"
+        assert [r["key"] for r in sample["checks"]] == ["access"]
+mixed = save("mixed.json", [response(base, 200, document()), denied[1], response(base, 200, document(), ua="Bot")])
+r = audit("mixed", "--url", base, "--responses", mixed)
+assert r["readable"] and len(r["observations"]) == 3 and r["score"] is None
+assert check(r, "access") and check(r, "reading")
+
+graph = {"@graph": [{"@type": "Organization", "url": base},
+                    {"@type": ["Article"], "url": article, "inLanguage": "en", "headline": "Light"}]}
+schema = '<script type="application/ld+json">' + json.dumps(graph) + '</script>'
+source = document('<p>Choose a dimmable lamp.</p><span hidden>do-not-export</span>', schema)
+one, two = save("article.html", source), save("42.html", source)
+a = audit("page", "--request", "只检查这一页", "--html", one, "--intent", "how to choose a lamp")
+b = audit("copy", "--mode", "page", "--html", two, "--intent", "how to choose a lamp")
+assert a == b and a["mode"] == "page" and check(a, "entity-0")["state"] == "未测"
+assert check(a, "intent")["state"] == "待核" and "do-not-export" not in str(a)
+for i, extra in enumerate(("", f'<link rel="canonical" href="{article}">')):
+    sample = save(f"canonical-{i}.html", document(extra=schema + extra))
+    r = audit(f"canonical-{i}", "--url", article, "--html", sample, "--organization-url", base)
+    assert check(r, "entity-0")["state"] == check(r, "entity-1")["state"] == "一致"
+    assert sum(row["key"] == "GEO-COV-006" for row in r["checks"]) == 1 - i
+r = audit("conflict", "--html", one, "--url", base, "--page-type", "Product")
+assert check(r, "entity-1")["state"] == check(r, "page-type")["state"] == "待核"
+for i, bad in enumerate(('{bad}', '{&quot;@type&quot;:&quot;Article&quot;}')):
+    path = save(f"syntax-{i}.html", document(extra=f'<script type="application/ld+json">{bad}</script>'))
+    r = audit(f"syntax-{i}", "--html", path)
+    assert check(r, "jsonld")["state"] == ("解析失败" if i == 0 else "待核")
+r = audit("fragment", "--html", save("fragment.html", "<p>Only a fragment</p>"))
+assert not r["readable"] and len(r["checks"]) == 1
+audit("no-network", "--url", base, reject=True)
+audit("private-input", "--url", "http://127.0.0.1/", "--allow-network", reject=True)
+audit("no-expansion", "--mode", "page", "--url", base, "--check-trust", reject=True)
+audit("wrong-domain", "--mode", "deep", "--url", base, "--subdomain", "https://other.test/", reject=True)
+assert not requests and not attempts
+
+sub = "https://docs.example.test/"
+fr = base + "fr"
+og = "".join(f'<meta property="og:{k}" content="{v}">' for k, v in
+             {"title": "Light", "description": "Guide", "image": base + "lamp.jpg",
+              "type": "website", "url": base}.items()) + '<meta name="twitter:card" content="summary">'
+head = og + f'<link rel="alternate" hreflang="fr" href="{fr}">'
+home = document('<p>' + "A reading lamp provides light for books. " * 72 + '</p>'
+                + '<a href="/guides/light">Guide</a><a href="/products/desk">Desk</a>', head)
+home = home.replace("</body>", '<footer><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer></body>')
+sitemap = "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in
+                              (base, article, article, base + "products/desk", fr)) + "</urlset>"
+fixtures = {
+    base: (200, home, {}), article: (200, document(extra=schema, lang="fr"), {}),
+    base + "products/desk": (301, "", {"Location": "/desk/"}), base + "desk/": (200, document(), {}),
+    base + "robots.txt": (200, "User-agent: *\nAllow: /\nSitemap: " + base + "sitemap.xml", {}),
+    base + "sitemap.xml": (200, sitemap, {}),
+    base + "privacy": (200, document("Privacy"), {}), base + "terms": (404, "", {}),
+    sub: (200, document("Docs"), {}), base + "blocked": (202, challenge, {}),
+    base + "redirect": (302, "", {"Location": "https://other.test/"}),
+    base + "private": (301, "", {"Location": "http://127.0.0.1/"}),
+}
+
+
+def mock(url, headers, timeout):
+    requests.append((url, headers["User-Agent"]))
+    status, body, response_headers = fixtures.get(url, (404, "", {}))
+    obj = CachedResponse(status, response_headers, body, url)
+    obj.observed_at = at
+    return obj
+
+
+# Exercise the actual public-address validation without issuing DNS queries.
+resolver = scope.socket.getaddrinfo
+scope.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("127.0.0.1", 443))]
+try:
+    r = audit("private-resolution", "--url", base, "--mode", "page", "--allow-network")
+    assert not r["readable"] and not attempts
+finally:
+    scope.socket.getaddrinfo = resolver
+
+scope._request = mock
+fixtures[base + "blocked?q=do-not-export"] = fixtures[base + "blocked"]
+r = audit("blocked-query", "--mode", "page", "--url", base + "blocked?q=do-not-export", "--allow-network")
+assert len(requests) == 1 and r["observations"][0]["state"] == "challenge"
+assert r["observations"][0]["url"] == base + "blocked"
+for path in ("blocked", "redirect", "private"):
+    requests.clear()
+    r = audit(path, "--mode", "page", "--url", base + path, "--allow-network")
+    assert len(requests) == 1 and not r["readable"]
+requests.clear()
+r = audit("live-page", "--mode", "page", "--url", base, "--allow-network")
+assert r["readable"] and len(requests) == 1
+requests.clear()
+work = out / "legacy"
+cache = out / "cache"
+cli("collect", base, "--out", work, "--cache-dir", cache)
+assert len(requests) == len(set(requests)) and all(url.startswith(base) for url, _ in requests)
+assert len(load(work / "bots.json")["probes"]) == len(AI_CRAWLERS)
+save("legacy/agent_picks.json", {"articles": [article], "products": [base + "products/desk"]})
+prior = list(requests)
+cli("fetch-sampled", work)
+assert prior == requests
+cli("render", work, "--url", base, "--domain", "example.test", "--format", "json", "--output", out / "legacy.json")
+cli("render", work, "--url", base, "--domain", "example.test", "--output", out / "legacy.html")
+old = load(out / "legacy.json")
+requests.clear()
+standard = audit("standard", "--request", "诊断官网", "--work", work)
+assert not requests and standard["mode"] == "standard" and standard["score"] == old["geo_score"]
+assert check(standard, "entity-1-lang", article)["state"] == "待核"
+lh = {"finalUrl": base, "fetchTime": at, "configSettings": {"formFactor": "mobile"},
+      "categories": {"performance": {"score": 0.81}}, "audits": {
+          "largest-contentful-paint": {"numericValue": 1750, "numericUnit": "millisecond"}}}
+psi = save("performance.json", {"lighthouseResult": lh})
+deep = audit("deep", "--request", "深度诊断", "--allow-network", "--url", base,
+             "--probe-bots", "--cache-dir", cache, "--subdomain", sub, "--check-trust", "--lighthouse", psi)
+assert len(requests) == 3 and set(u for u, _ in requests) == {base + "privacy", base + "terms", sub}, requests
+assert deep["dimensions"] == standard["dimensions"] and deep["score"] == standard["score"]
+assert check(deep, "privacy")["state"] == check(deep, "subdomain")["state"] == "可达"
+assert check(deep, "terms")["state"] == "不可达"
+assert check(deep, "sitemap")["value"]["去重样本量"] == 4
+assert check(deep, "performance")["value"]["分类分数"]["performance"] == 81
+assert len(check(deep, "social", base)["value"]["可从 OG 回退"]) == 3
+assert check(deep, "social", article)["state"] == "待核"
+assert check(deep, "redirects", base + "products/desk")["value"]["最终地址"] == base + "desk/"
+requests.clear()
+fixtures[sub + "blocked"] = (200, challenge, {})
+r = audit("blocked-subdomain", "--mode", "deep", "--allow-network", "--url", base,
+          "--cache-dir", cache, "--subdomain", sub + "blocked", "--subdomain", sub + "unused")
+assert [url for url, _ in requests] == [sub + "blocked"]
+assert r["readable"] and check(r, "access") and r["observations"][-1]["state"] == "challenge"
+requests.clear()
+for i, markup in enumerate((f'<link rel="alternate" hreflang="en" href="{base}">', "")):
+    samples = save(f"languages-{i}.json", [response(base, 200, home), response(fr, 200, document(extra=markup, lang="fr")),
+                                        response(sub, 404)])
+    other = audit(f"languages-{i}", "--mode", "deep", "--responses", samples, "--url", base,
+                  "--subdomain", sub, "--lighthouse", save(f"lh-{i}.json", dict(lh, finalUrl=fr if i else base)))
+    assert check(other, "language-fr-" + fr)["state"] == ("待核" if i else "一致")
+    assert check(other, "performance")["state"] == ("未测" if i else "观察")
+    assert check(other, "subdomain")["state"] == "不可达"
+    assert check(other, "privacy")["state"] == "未测"
+empty = out / "empty"
+empty.mkdir()
+assert audit("missing", "--work", empty)["score"] is None
+assert not requests and not attempts
+offline = audit("deep-cached", "--mode", "deep", "--work", work)
+assert check(offline, "performance")["state"] == "未测"
+assert all(check(offline, k)["state"] == "未测" for k in ("privacy", "terms", "subdomains"))
+assert not requests and not attempts
+# Simulate a live transport response without any socket or subprocess access.
+for mode in ("standard", "deep"):
+    requests.clear()
+    blocked = audit("stop-" + mode, "--url", base + "blocked", "--allow-network",
+                    "--probe-bots", "--mode", mode)
+    assert len(requests) == 1 and blocked["score"] is None
+    assert len(blocked["checks"]) == 1 and blocked["observations"][0]["state"] == "challenge"
+    target = out / ("stop-" + mode)
+    cli("render", target / "work", "--domain", "example.test", "--url", base + "blocked",
+        "--output", target / "legacy.html")
+    denied_html = (target / "legacy.html").read_text(encoding="utf-8")
+    assert "未评分" in denied_html and "缺少 Organization" not in denied_html
+
+requests.clear()
+partial = out / "partial"
+partial.mkdir()
+save("partial/fetch.json", {"url": base, "status_code": 200, "text_content": "A readable page"})
+save("partial/schema.json", {"inventory": [{"schema_type": "Article", "impact": "Critical",
+                                            "status": "NotSampled"}]})
+save("partial/bots.json", {"overall_score": 0, "probes": [{"status": 403, "bot": "Bot", "blocked": True}]})
+save("partial/citability.json", {"average_citability_score": 0, "errors": ["timeout"]})
+assert audit("partial-audit", "--work", partial)["score"] is None
+save("partial/technical.json", {"security_score": 80, "https": True, "security_matrix": []})
+measured = audit("only-technical", "--work", partial)
+assert measured["score"] == 80 and measured["dimensions"]["platform"] is None
+assert "白名单中放行" not in (out / "only-technical/report.html").read_text(encoding="utf-8")
+# The first simulated challenge ends the run even if additional probes were authorized.
+def mixed_mock(url, headers, timeout):
+    if headers["User-Agent"] == AI_CRAWLERS["GPTBot"]["ua"]:
+        requests.append((url, headers["User-Agent"]))
+        return CachedResponse(202, {"sg-captcha": "challenge"}, challenge, url)
+    return mock(url, headers, timeout)
+
+
+scope._request = mixed_mock
+r = audit("mixed-stop", "--mode", "standard", "--allow-network", "--url", base, "--probe-bots")
+assert requests[-1][1] == AI_CRAWLERS["GPTBot"]["ua"]
+prior = list(requests)
+save("mixed-stop/work/agent_picks.json", {"articles": [base + "another"]})
+cli("fetch-sampled", out / "mixed-stop/work", reject=True)
+assert requests == prior
+assert r["readable"] and r["dimensions"]["platform"] is None and check(r, "access")
+assert all(r["dimensions"][k] == v for k, v in standard["dimensions"].items() if k != "platform")
+assert not attempts
+# Replay the same inputs through the packaged fallback with no template directory.
+import render.html as renderer
+renderer.TEMPLATES = out / "absent-templates"
+assert audit("inline-standard", "--work", work) == standard
+assert audit("inline-challenge", "--responses", denied_file, "--url", base) == load(out / "challenge-standard/audit.json")
+assert not attempts
+save("summary.json", {"runs": runs, "external_attempts": attempts, "score": deep["score"],
+                      "dimensions": deep["dimensions"], "legacy_findings": deep["legacy_findings"],
+                      "legacy_blockers": deep["legacy_blockers"]})
+print(f"{len(runs)} audit cases passed; zero external requests")

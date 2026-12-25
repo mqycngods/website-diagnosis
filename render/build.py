@@ -680,11 +680,11 @@ def _fallback_findings(citability, bots, schema, fetch, brand=None) -> list:
         for p in bots.get("probes", []):
             if p.get("blocked") and p.get("bot") in ("GPTBot", "ClaudeBot", "PerplexityBot", "OAI-SearchBot"):
                 out.append(Finding(
-                    title=f"爬虫 {p['bot']} 被拦截",
-                    evidence=f"{p['bot']} 实测返回 HTTP {p.get('status')}（{p.get('block_reason')}）",
-                    impact="该爬虫所服务的 AI 平台无法读取并引用你的内容。",
-                    fix=f"在 CDN/WAF 白名单中放行 {p['bot']}。",
-                    confidence="Confirmed", severity="Critical", layer="domain",
+                    title=f"模拟 {p['bot']} 访问异常",
+                    evidence=f"模拟 UA 返回 HTTP {p.get('status')}（{p.get('block_reason')}）",
+                    impact="该次模拟请求未取得预期内容，平台实际访问情况待核。",
+                    fix="按时间和路径核对站方日志及防护事件，获准后在同一出口以相同 UA 复测。",
+                    confidence="Likely", severity="High", layer="domain",
                 ))
     if _ok(fetch) and not fetch.get("has_ssr_content", True):
         out.append(Finding(

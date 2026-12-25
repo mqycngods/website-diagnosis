@@ -61,13 +61,16 @@ def _build_schema(page: dict, articles: dict) -> dict:
     return schema
 
 
-def _fetch_urls_into(articles: dict, article_urls: list, product_urls: list):
+def _fetch_urls_into(articles: dict, article_urls: list, product_urls: list, existing=None):
     """逐页抓取并填入 articles dict；失败页写 error 不中断。"""
     from diagnose.config import cfg
     delay = float(cfg("crawler.polite_delay", 1))
     articles["sampled"] = article_urls
     articles["sampled_products"] = product_urls
     for u in article_urls:
+        if existing and u in existing:
+            articles["pages"].append(existing[u])
+            continue
         try:
             articles["pages"].append(fetch_mod.fetch_page(u))
         except Exception as e:
@@ -76,6 +79,9 @@ def _fetch_urls_into(articles: dict, article_urls: list, product_urls: list):
             articles["pages"].append(err)
         time.sleep(delay)  # 礼貌限速
     for u in product_urls:
+        if existing and u in existing:
+            articles["product_pages"].append(existing[u])
+            continue
         try:
             articles["product_pages"].append(fetch_mod.fetch_page(u))
         except Exception as e:
@@ -106,15 +112,18 @@ def _build_analysis(page: dict, articles: dict, pages_audit: dict = None) -> tup
     return signals, issues
 
 
-def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
+def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None, *, probe=True, brand_lookup=False):
+    from diagnose.scope import Scope
+    from diagnose.cache import FileCache
+    with Scope(url, FileCache(cache_dir) if cache_dir else None).activate() as scope:
+        _collect(url, out_dir, probe, brand_lookup)
+        _write(out_dir, "access.json", {"observations": list(scope.observations.values())})
+        return scope
+
+
+def _collect(url, out_dir, probe, brand_lookup):
     print(f"[collect] {url} -> {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # 装配 HTTP 缓存：默认进程内记忆缓存（fetch/bots 基线/citability/sitemap 不重复请求）；
-    # --cache-dir 开启文件系统缓存（调试重跑不重新抓站）。
-    from diagnose import http_utils
-    from diagnose.cache import FileCache, MemoryCache
-    http_utils.set_cache(FileCache(cache_dir) if cache_dir else MemoryCache())
 
     # 1. fetch（后续 schema 复用其 structured_data）
     try:
@@ -122,6 +131,11 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
     except Exception as e:
         page = _err(f"fetch 失败：{e}")
     _write(out_dir, "fetch.json", page)
+    if page.get("error") or page.get("truncated_body") or page.get("full_document") is False:
+        for name in ("articles", "pages", "schema", "robots", "bots", "citability",
+                     "brand", "technical", "signals", "issues"):
+            _write(out_dir, name + ".json", _err("首页正文未取得，停止采集"))
+        return
 
     # 1b. 文章页 + 产品页抽样（新鲜度与 Article/Product schema 是页面级信号，首页通常不带）
     #     Phase 1.5 恒触发：无论正则采样是否命中，都暴露 internal_links 交由 agent 复核挑选，
@@ -168,6 +182,8 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
 
     # 4. bots UA 实测（robots 声明全禁时实测分封顶 60，与 pipeline 同源）
     try:
+        if not probe:
+            raise ValueError("未授权模拟 UA")
         bots = bots_mod.probe_bots(url, delay=float(cfg("crawler.polite_delay", 1)))
         from diagnose.pipeline import _apply_robots_cap
         bots = _apply_robots_cap(bots, robots)
@@ -178,6 +194,8 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
     # 5. citability
     try:
         cit = cit_mod.score_citability(url)
+        if cit.get("errors") and not cit.get("total_blocks_analyzed"):
+            cit["error"] = "未取得可测量的正文"
     except Exception as e:
         cit = _err(f"可引用性评分失败：{e}")
     _write(out_dir, "citability.json", cit)
@@ -185,7 +203,14 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
     # 6. brand 站外实体（Wikipedia/Wikidata API 验证；其余平台待 agent 复核）
     try:
         from diagnose import brand as brand_mod
-        brand = brand_mod.scan_brand(url=url)
+        if not brand_lookup:
+            raise ValueError("未授权站外查询")
+        from diagnose.scope import active_scope
+        active_scope.get().brand_lookup = True
+        try:
+            brand = brand_mod.scan_brand(url=url)
+        finally:
+            active_scope.get().brand_lookup = False
     except Exception as e:
         brand = _err(f"品牌实体扫描失败：{e}")
     _write(out_dir, "brand.json", brand)
@@ -212,22 +237,27 @@ def cmd_collect(url: str, out_dir: Path, cache_dir: Path = None):
 
 
 def cmd_render(work_dir: Path, domain: str, url: str, output: Path, fmt: str = "html"):
-    from render.build import build_report
+    from diagnose.audit import legacy
+    from render.audit import html
 
-    report = build_report(work_dir, domain=domain, url=url)
+    audit, report = legacy(work_dir, url, domain)
+    output.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "json":
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(report.to_dict(), ensure_ascii=False,
+        payload = report.to_dict() if report else {"geo_score": None, "components": [], "findings": []}
+        payload["audit"] = audit
+        output.write_text(json.dumps(payload, ensure_ascii=False,
                                      indent=2, default=str), encoding="utf-8")
         print(f"[render] JSON 已生成：{output}")
     elif fmt == "markdown":
         from render.markdown import render_markdown
-        render_markdown(report, output)
+        if report:
+            render_markdown(report, output)
+        else:
+            output.write_text("# 访问与正文可读性\n\n" + audit["summary"] + "。未评分。\n", encoding="utf-8")
         print(f"[render] Markdown 已生成：{output}")
     else:
-        from render.html import render_html
-        out = render_html(report, output)
-        print(f"[render] 报告已生成：{out}")
+        output.write_text(html(audit, report), encoding="utf-8")
+        print(f"[render] 报告已生成：{output}")
 
 
 def cmd_fetch_sampled(work_dir: Path):
@@ -256,7 +286,25 @@ def cmd_fetch_sampled(work_dir: Path):
 
     articles = {"sampled": [], "sampled_products": [], "pages": [], "product_pages": []}
     print(f"[fetch-sampled] 抓取 {len(article_urls)} 篇文章页 + {len(product_urls)} 个产品页")
-    _fetch_urls_into(articles, article_urls, product_urls)
+    from diagnose.scope import Scope
+    if page.get("error") or page.get("truncated_body") or page.get("challenge_detected"):
+        raise ValueError("首页不可核实，停止补抓")
+    from diagnose.access import STOP
+    from diagnose.audit import old_observations, read
+    access_file = work_dir / "access.json"
+    bots_file = work_dir / "bots.json"
+    observations = (read(access_file)["observations"] if access_file.exists() else
+                    old_observations(page, read(bots_file) if bots_file.exists() else {}))
+    if any(o.get("state") in STOP for o in observations):
+        raise ValueError("已有访问受限记录，停止补抓")
+    previous = work_dir / "articles.json"
+    samples = read(previous) if previous.exists() else {}
+    existing = {p["url"]: p for key in ("pages", "product_pages") for p in samples.get(key, [])
+                if p.get("url") and not p.get("error")}
+    with Scope(page.get("url", "")).activate() as scope:
+        _fetch_urls_into(articles, article_urls, product_urls, existing)
+        observations.extend(scope.observations.values())
+        _write(work_dir, "access.json", {"observations": observations})
     _write(work_dir, "articles.json", articles)
 
     try:
@@ -284,6 +332,7 @@ def main() -> int:
 
     c = sub.add_parser("collect", help="确定性采集")
     c.add_argument("url")
+    c.add_argument("--allow-brand-lookup", action="store_true", help="已获准向站外查询公开品牌名")
     c.add_argument("--out", required=True)
     c.add_argument("--cache-dir", default=None,
                    help="可选文件系统缓存目录（调试用：重跑不重新抓站）")
@@ -298,12 +347,25 @@ def main() -> int:
     r.add_argument("--output", required=True)
     r.add_argument("--format", choices=["html", "markdown", "json"], default="html")
 
+    from diagnose import audit
+    audit.arguments(sub)
     args = ap.parse_args()
+    if args.cmd == "audit":
+        try:
+            audit.run(args, cmd_collect)
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
+        print(f"[audit] {args.out / 'report.html'}")
+        return 0
     if args.cmd == "collect":
         cmd_collect(args.url, Path(args.out),
-                    cache_dir=Path(args.cache_dir) if args.cache_dir else None)
+                    cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+                    brand_lookup=args.allow_brand_lookup)
     elif args.cmd == "fetch-sampled":
-        cmd_fetch_sampled(Path(args.work_dir))
+        try:
+            cmd_fetch_sampled(Path(args.work_dir))
+        except (ValueError, OSError, KeyError) as exc:
+            ap.error(str(exc))
     elif args.cmd == "render":
         cmd_render(Path(args.work_dir), args.domain, args.url, Path(args.output),
                    fmt=args.format)

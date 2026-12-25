@@ -169,6 +169,10 @@ def get(url: str, timeout: int = 30, headers: dict = None):
     h = dict(DEFAULT_HEADERS)
     if headers:
         h.update(headers)
+    from .scope import active_scope
+    scope = active_scope.get()
+    if scope is not None:
+        return scope.get(url, h, timeout)
     ua = h.get("User-Agent", "")
 
     if _CACHE is not None:

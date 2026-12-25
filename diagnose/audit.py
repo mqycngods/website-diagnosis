@@ -1,0 +1,329 @@
+"""CLI orchestration for page, standard and deep reports."""
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+from .access import STOP, classify, public_url
+from .cache import FileCache
+from .evidence import Evidence
+from .fetch import fetch_page
+from .scope import Scope, target
+
+MODES = {"page": "单页", "standard": "标准", "deep": "深度"}
+WORK = ("fetch", "articles", "pages", "robots", "bots", "technical", "schema",
+        "citability", "brand", "scores", "issues", "signals", "access")
+
+
+def arguments(sub):
+    parser = sub.add_parser("audit", help="单页、标准或深度诊断，默认离线")
+    parser.add_argument("--mode", choices=MODES)
+    parser.add_argument("--request", default="", help="自然语言范围，如「只检查单页」")
+    parser.add_argument("--url", help="明确的页面 URL")
+    parser.add_argument("--html", type=Path, help="本地完整 HTML，自动限定单页")
+    parser.add_argument("--work", type=Path, help="已有采集目录")
+    parser.add_argument("--responses", type=Path, help="已获准的离线响应对照 JSON")
+    parser.add_argument("--out", type=Path, required=True, help="新建的输出目录")
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--allow-network", action="store_true", help="已授权采集公开 URL")
+    parser.add_argument("--probe-bots", action="store_true", help="已授权原有站级模拟 UA")
+    parser.add_argument("--intent", default="")
+    parser.add_argument("--page-type", choices=["Article", "Product", "WebPage", "FAQPage", "Organization"])
+    parser.add_argument("--organization-url", default="")
+    parser.add_argument("--subdomain", action="append", default=[], help="获准检查的子域完整 URL")
+    parser.add_argument("--check-trust", action="store_true", help="核查发现的同主机隐私和条款链接")
+    parser.add_argument("--lighthouse", type=Path, help="离线 PageSpeed 或 Lighthouse JSON")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load(work, single=False):
+    if not work.is_dir():
+        raise ValueError("采集目录不存在")
+    from render.build import _load
+    return {name: _load(work, name + ".json") for name in WORK
+            if (not single or name in {"fetch", "access", "bots"}) and (work / (name + ".json")).is_file()}
+
+
+def mode_for(args):
+    text = args.request
+    if args.html or re.search(r"单页|单篇|这一页|这个页面|本页|仅此页|这页|只.{0,6}URL|single page", text, re.I):
+        mode = "page"
+    elif re.search(r"深度|深查|deep audit", text, re.I):
+        mode = "deep"
+    else:
+        mode = "standard"
+    if args.mode and (args.html or args.request) and mode != args.mode:
+        raise ValueError("模式与输入范围冲突，请明确单一范围")
+    mode = args.mode or mode
+    if mode != "deep" and (args.subdomain or args.check_trust or args.lighthouse):
+        raise ValueError("子域、信任页和性能仅限深度模式")
+    if args.allow_network and (args.html or args.work or args.responses):
+        raise ValueError("离线输入不能与联网采集混用")
+    if args.probe_bots and (not args.allow_network or mode == "page"):
+        raise ValueError("模拟 UA 需要单独授权站级采集")
+    if args.allow_network and args.request and mode == "standard" and not re.search(
+            r"官网|整站|站点|标准|website|site audit", text, re.I):
+        raise ValueError("联网范围不明确，请指定单页或站级模式")
+    if args.work and args.responses:
+        raise ValueError("采集目录与离线对照请分开复核，避免混入不同批次")
+    if args.html and (args.work or args.responses):
+        raise ValueError("本地 HTML 单独使用")
+    return mode
+
+
+def recorded(samples, root, single, allowed):
+    pages, observations = {}, []
+    if not isinstance(samples, list):
+        raise ValueError("响应对照必须是 JSON 数组")
+    for raw in samples:
+        if (not isinstance(raw, dict) or not isinstance(raw.get("url"), str)
+                or not isinstance(raw.get("headers", {}), dict)
+                or not isinstance(raw.get("status"), (int, type(None)))
+                or not isinstance(raw.get("text"), (str, type(None)))):
+            raise ValueError("响应字段类型不正确")
+        url = raw["url"]
+        if not public_url(url) or (single and url != root):
+            continue
+        if urlsplit(url).hostname != urlsplit(root).hostname and url not in allowed:
+            continue
+        simulated = raw.get("simulated", False)
+        obs = classify(url, raw.get("status"), raw.get("headers"), raw.get("text"),
+                       ua=raw.get("ua", "浏览器 UA"), observed_at=raw.get("observed_at"),
+                       size=raw.get("bytes"), simulated=simulated)
+        observations.append(obs)
+        if simulated or url in pages:
+            continue
+        p = {"url": url}
+        if obs["state"] == "normal":
+            p = fetch_page(url, html=raw["text"])
+        else:
+            p["error"] = obs["label"]
+        p.update(access=obs, status_code=obs["status"])
+        pages[url] = p
+    return pages, observations
+
+
+def usable(page):
+    return bool(page and not (page.get("error") or page.get("challenge_detected")
+                or page.get("truncated_body") or page.get("full_document") is False)
+                and page.get("status_code") in (None, 200, 203)
+                and (page.get("access") or {}).get("state", "normal") == "normal"
+                and (page.get("full_document") or page.get("text_content") or page.get("word_count")))
+
+
+def old_observations(page, bots):
+    url = page.get("url")
+    obs = page.get("access") or classify(url, page.get("status_code"), page.get("headers"),
+                                         page.get("html"), size=page.get("bytes"),
+                                         observed_at=page.get("observed_at"))
+    if obs["state"] != "challenge" and (page.get("challenge_detected") or page.get("truncated_body")):
+        obs = dict(obs, state="suspected", label="疑似挑战或响应不完整")
+    result = [obs]
+    for probe in bots.get("probes") or []:
+        item = classify(url, probe.get("status"), probe.get("headers"), probe.get("text"),
+                        ua=probe.get("bot"), simulated=True, size=probe.get("bytes"),
+                        observed_at=probe.get("observed_at"))
+        if probe.get("block_reason") == "challenge_page" and item["state"] != "challenge":
+            item.update(state="suspected", label="疑似挑战")
+        result.append(item)
+    return result
+
+
+def site_data(data, observations):
+    """Keep measured scores intact. Don't feed inconclusive probes into scoring or P0."""
+    from copy import deepcopy
+    clean = deepcopy(data)
+    if any(o.get("simulated") and (o["state"] in STOP or o.get("status") in (None, 0, 202))
+           for o in observations):
+        clean["bots"] = {"error": "模拟访问受限"}
+        dims = clean.get("scores", {}).get("dimensions")
+        if isinstance(dims, dict):
+            dims.pop("platform", None)
+        elif isinstance(dims, list):
+            dims[:] = [d for d in dims if d.get("name") not in
+                       ("爬虫可达性", "平台就绪", "AI 可达性", "platform")]
+    cit = clean.get("citability") or {}
+    if cit and (cit.get("average_citability_score") is None or
+                (cit.get("errors") and not cit.get("total_blocks_analyzed"))):
+        clean["citability"] = {"error": "缺少可用正文"}
+    inventory = clean.get("schema", {}).get("inventory") or []
+    if not any(i.get("status") in ("Present", "Missing", "Broken") for i in inventory) or clean["schema"].get("error"):
+        clean["schema"] = {}
+    clean.setdefault("robots", {}).setdefault("ai_crawler_status", {})
+    if clean.get("technical"):
+        clean["technical"].setdefault("llms", {})
+    return clean
+
+
+def deep_checks(e, args, page, data, pages, captured, scope):
+    root = page["url"]
+    sitemap = data.get("robots", {}).get("sitemap") or {}
+    e.distribution(root, sitemap)
+    try:
+        performance = read(args.lighthouse) if args.lighthouse else {}
+    except (OSError, ValueError):
+        performance = {}
+    e.performance(page.get("final_url") or root, performance)
+    for p in pages.values():
+        e.languages(p, pages)
+        chain = p.get("redirects")
+        e.add(p["url"], "redirects", "重定向链与最终地址", "观察" if chain else "未测",
+              {"链": chain, "最终地址": p.get("final_url") if chain else None},
+              "核对协议、主机、尾斜线和语言落点。", "复查每跳状态和 Location，超出范围即停。")
+
+    def reach(destination, kind, label, permitted):
+        sample = captured.get(destination) or pages.get(destination)
+        if not sample and permitted and scope and not scope.stopped:
+            local = scope if kind != "subdomain" else Scope(destination, scope.cache, single=True)
+            with local.activate():
+                sample = fetch_page(destination)
+            if local is not scope:
+                scope.observations.update(local.observations)
+                scope.stopped.update(local.stopped)
+        sample = sample or {}
+        status = sample.get("status_code")
+        state = ("不可达" if status in (404, 410) else "可达" if status == 200 and usable(sample)
+                 and not (sample.get("redirects") and urlsplit(sample.get("final_url", "")).path == "/"
+                          and urlsplit(destination).path != "/") else "待核" if sample else "未测")
+        e.add(destination, kind, label, state,
+              {"来源": public_url(root), "状态": status, "最终地址": public_url(sample.get("final_url")),
+               "访问": sample.get("access"), "标题": sample.get("title"), "链": sample.get("redirects")},
+              "对照已批准清单核对链接和实际内容。", "用同一地址核对最终响应和正文，排除软 404。")
+
+    if not args.subdomain:
+        e.add(root, "subdomains", "授权子域", "未测", [], "先取得明确清单。", "只核对清单内地址。")
+    for item in dict.fromkeys(args.subdomain):
+        reach(item, "subdomain", "授权子域", True)
+    links = page.get("trust_links") or []
+    labels = {urljoin(root, a["href"]): a["text"] for a in links}
+    candidates = list(labels)
+    candidates.extend(sitemap.get("sample_urls") or [])
+    candidates.extend(a.get("url") for a in page.get("internal_links") or [] if isinstance(a, dict))
+    for kind, label, pattern in (("privacy", "隐私政策", r"privacy|隐私|隱私"),
+                                 ("terms", "服务条款", r"terms|条款|條款")):
+        found = next((s for s in candidates if public_url(s) and urlsplit(s).hostname == urlsplit(root).hostname
+                      and re.search(pattern, urlsplit(s).path + " " + labels.get(s, ""), re.I)), None)
+        if found:
+            reach(found, kind, label, args.check_trust)
+        else:
+            e.add(root, kind, label, "未测", "样本中未定位", "确认页脚或其他链接。", "取得实际链接再复核。")
+
+
+def run(args, collect):
+    mode = mode_for(args)
+    data = load(args.work, mode == "page") if args.work else {}
+    page = data.get("fetch") or {}
+    root = args.url or page.get("url") or ""
+    if root:
+        target(root)
+    if args.organization_url:
+        target(args.organization_url)
+    if args.url and page.get("url") and page["url"] != args.url:
+        raise ValueError("输入 URL 与原采集地址不符")
+    if not root and (args.responses or not (args.html or args.work)):
+        raise ValueError("请提供页面 URL 或离线材料")
+    if len(args.subdomain) > 12:
+        raise ValueError("单次子域清单上限为 12")
+    for item in args.subdomain:
+        if not root or not target(item).hostname.endswith("." + target(root).hostname):
+            raise ValueError("只接受明确的下级子域 URL")
+    if args.out.exists() and any(args.out.iterdir()):
+        raise ValueError("请使用空输出目录，避免混入其他样本")
+    args.out.mkdir(parents=True, exist_ok=True)
+    captured, observations, scope = {}, [], None
+    if args.html:
+        page = fetch_page(root, html=args.html.read_text(encoding="utf-8"))
+    elif args.allow_network:
+        if mode == "page":
+            with Scope(root, FileCache(args.cache_dir) if args.cache_dir else None, single=True).activate():
+                page = fetch_page(root)
+        else:
+            work = args.out / "work"
+            scope = collect(root, work, args.cache_dir, probe=args.probe_bots)
+            data = load(work)
+            page = data["fetch"]
+    if args.responses:
+        captured, observations = recorded(read(args.responses), root, mode == "page", args.subdomain)
+        page = captured.get(root, page)
+    if not observations:
+        observations = data.get("access", {}).get("observations") or old_observations(page, data.get("bots", {}))
+    if not page and root:
+        page = {"url": root}
+    if mode == "page":
+        observations = [o for o in observations if o["url"] == public_url(root)]
+    if not (args.html or args.responses or args.allow_network or args.work):
+        raise ValueError("未授权联网，请提供离线材料或明确授权")
+    from render.audit import render
+    result, report = assemble(args, mode, page, data, observations, captured, scope)
+    render(args.out, result, report)
+    return result
+
+
+def assemble(args, mode, page, data, observations, captured, scope):
+    from render.build import build_report_from_dict
+    root = page.get("url") or args.url or ""
+    e = Evidence()
+    report = None
+    site = mode != "page"
+    valid = usable(page) and not any(
+        o["url"] == public_url(root) and not o["simulated"] and o["state"] in STOP
+        for o in observations)
+    if valid:
+        pages = {root: page}
+        if site:
+            articles = data.get("articles", {})
+            samples = (articles.get("pages") or []) + (articles.get("product_pages") or [])
+            samples += list((data.get("pages", {}).get("found") or {}).values())
+            for sample in samples + list(captured.values()):
+                if usable(sample) and sample.get("url") and urlsplit(sample["url"]).hostname == urlsplit(root).hostname:
+                    pages.setdefault(sample["url"], sample)
+        for key, sample in pages.items():
+            e.page(sample, intent=args.intent if key == root else "",
+                   expected=args.page_type if key == root else "", organization=args.organization_url,
+                   single=not site or not data, deep=mode == "deep")
+        if site and data and root and page is data.get("fetch"):
+            clean = site_data(data, observations)
+            candidate = build_report_from_dict(clean, domain=urlsplit(root).hostname, url=root)
+            if any(c.measured for c in candidate.components):
+                report = candidate
+        if mode == "deep" and root:
+            deep_checks(e, args, page, data, pages, captured, scope)
+            if scope:
+                observations = list(scope.observations.values())
+    limited = any(o["state"] in STOP for o in observations)
+    if limited or not valid:
+        e.add(root, "access", "响应与正文可读性", "待核",
+              "仅部分样本有正文" if valid else "未取得可核实整页，暂停页面检查和评分",
+              "按采集时间、路径和测试出口核对站方访问日志及防护事件。" if limited else "请补充完整页面或已获授权的响应。",
+              "获准后在同一出口、同一地址和相同 UA 下复测，核对状态与正文。" if limited else "核对原始 HTML 是否包含完整页面结构和可见正文。")
+    counts = Counter(o["label"] for o in observations)
+    summary = "，".join(f"{label} {n} 条" for label, n in counts.items()) or "未测"
+    if page.get("full_document") is False:
+        summary = "仅有片段或页面结构不完整，无法核对模板字段。" + summary
+    result = {"summary": summary, "mode": mode, "label": MODES[mode], "url": public_url(root),
+              "readable": valid, "observations": observations,
+              "checks": sorted(e.rows.values(), key=lambda row: row["key"] != "access"), "score": report.geo_score if report else None,
+              "dimensions": {c.key: c.score if c.measured else None for c in report.components} if report else {},
+              "legacy_findings": len(report.findings) if report else None,
+              "legacy_blockers": len(report.p0_blockers) if report else None}
+    return result, report
+
+
+def legacy(work, url, domain):
+    from argparse import Namespace
+    data = load(work)
+    page = data.get("fetch") or {}
+    if page.get("url") and urlsplit(page["url"]).hostname != urlsplit(url).hostname:
+        raise ValueError("渲染地址与采集样本不匹配")
+    observations = data.get("access", {}).get("observations") or old_observations(page, data.get("bots", {}))
+    args = Namespace(url=url, intent="", page_type=None, organization_url="")
+    result, report = assemble(args, "standard", page, data, observations, {}, None)
+    if report:
+        report.domain = domain
+    return result, report

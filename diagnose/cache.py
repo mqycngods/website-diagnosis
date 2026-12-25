@@ -34,12 +34,17 @@ class CachedResponse:
 
     def to_dict(self):
         return {"status_code": self.status_code, "headers": dict(self.headers),
+                "observed_at": getattr(self, "observed_at", None),
+                "byte_count": getattr(self, "byte_count", None),
                 "text": self.text, "url": self.url}
 
     @classmethod
     def from_dict(cls, d):
-        return cls(d["status_code"], d.get("headers") or {}, d.get("text") or "",
-                   d.get("url") or "")
+        result = cls(d["status_code"], d.get("headers") or {}, d.get("text") or "",
+                     d.get("url") or "")
+        result.observed_at = d.get("observed_at")
+        result.byte_count = d.get("byte_count")
+        return result
 
     @classmethod
     def from_response(cls, resp):

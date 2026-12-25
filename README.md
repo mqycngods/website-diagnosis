@@ -2,6 +2,51 @@
 
 输入一个 URL，输出一份带图表的单文件**中文** HTML 诊断报告。自包含、零 API key、可在 Claude Code / Codex / 任意能跑 Python 的 agent 环境使用。
 
+## 选择检查范围
+
+`audit` 默认按标准模式运行。已有采集目录直接复用，输出写进新的空目录。三种模式都生成独立的中文 `report.html` 和可追溯的 `audit.json`。
+
+| 使用场景 | 输入和范围 |
+| --- | --- |
+| 只检查这一页 | `--mode page` 只核指定页面。输入完整 HTML 时自动使用单页。没有真实地址时不比较 URL，正文片段不检查模板缺项。 |
+| 诊断官网 | `--mode standard` 复用原有技术、爬虫、结构化数据和内容评分。已有 `scores.json` 仍可参与原有维度评分。 |
+| 深度诊断 | `--mode deep` 增加地图样本分布、重定向链、语言回链、分享预览、信任页、授权子域及可选的离线性能结果。 |
+
+```bash
+python report.py audit --request '只检查这一页' --html page.html --url https://example.test/guides/light --intent '如何挑选阅读灯' --page-type Article --out check-page
+python report.py audit --work work --out check-site
+python report.py audit --request '深度诊断' --work work --lighthouse lighthouse.json --out check-deep
+python report.py audit --mode page --url https://example.test/ --responses samples.json --out check-access
+```
+
+`--request` 只选择范围，不能授权联网。URL、搜索意图和组织官网分别使用 `--url`、`--intent`、`--organization-url`。逐项核对 slug、标题、正文和 Schema，语义、实体身份及事实冲突由人确认。站点地图按 URL 去重，页型由路径估计，数量不代表收录量。卡片的回退值只表示存在候选标签。
+
+### 已有响应
+
+`--responses` 读取同一批已脱敏的响应数组。每个 URL 只使用首个非模拟样本解析页面，保留模拟 UA 对照。使用完整静态 HTML。可选的 `bytes` 应填实测字节数，缺失时按所给文本的 UTF-8 长度计算。样本时间缺失时保持未知。
+
+```json
+[
+  {"url":"https://example.test/","observed_at":"2026-01-01T12:00:00Z","ua":"Browser","status":202,"headers":{"sg-captcha":"challenge"},"text":"<meta http-equiv='refresh' content='0;url=/.well-known/sgcaptcha/'>"},
+  {"url":"https://example.test/","ua":"ExampleBot","simulated":true,"status":429,"headers":{"retry-after":"60"}}
+]
+```
+
+先判读响应再提取正文。验证跳转、专用响应头、验证指令和独立正文要一起看。单独的状态码、CDN 标记、短页或局部表单不能证明整页被拦。遇到挑战、疑似挑战、拒绝或限流就停止请求。无法核实整页时只给访问证据，未测项目不扣分。模拟请求不能证明平台爬虫实际受阻。按时间、路径和出口查站方日志，获准后同条件复测。
+
+### 联网与隐私
+
+- 默认离线。站点获准后才可运行 `python report.py audit --mode standard --url "$URL" --allow-network --out check-live`。单页不跟随跳转。站级只访问同主机的公开地址，逐跳核对协议、主机和公网解析，最多五跳。每个采集范围最多 64 次请求，单个响应最多 5 MB。可用 `--cache-dir` 复用同一批缓存。缓存不自动过期。
+- `--probe-bots` 仅用于另获授权的原有站级 UA 模拟。深度模式使用 `--check-trust` 核对发现的同主机隐私和服务条款链接，使用可重复的 `--subdomain https://docs.example.test/` 逐个指定下级主机的页面。离线输入只读已有证据。禁止猜测子域、跟随验证页或访问带凭据的 URL。
+- `--lighthouse` 只导入已获准的 Lighthouse 或 PageSpeed JSON，核对测量地址、设备和时间。本工具不向性能服务传网址，不发起付费请求。缺数据、失败响应或地址不同均为未测。
+- 响应对照去掉 URL 查询和片段，只展示允许的关键头。原始工作目录、缓存、页面摘录与报告仍可能包含敏感内容，分享前须逐项审查。
+- 附加证据不写入旧发现或分数。保留五维权重，未采样的 Schema 不进入关键类型分母，受限的模拟对照不纳入可达性评分。新旧分数比较须同时核对已测维度。
+- 旧命令 `collect` 仍包含站级采集和模拟 UA，执行前需确认两项权限。站外品牌查询改为显式 `--allow-brand-lookup`。补采前确认目标与当前样本属于同一站点，遇到验证停止。下方为旧流程。
+
+### 离线验收
+
+运行 `python -IB scripts/audit_e2e.py audit-fixtures`。输出目录须不存在。脚本生成合成输入、三种报告和 `summary.json`，拦截外部连接、DNS 和子进程。可用 `python report.py audit --mode deep --url https://example.test/ --responses audit-fixtures/challenge.json --out replay` 复查验证页。
+
 ## 快速开始
 
 ```bash
@@ -45,10 +90,10 @@ report.py render   ──► render/    ──► 中文 HTML / Markdown / JSON
 
 ## 依赖
 
-requests · beautifulsoup4 · lxml · jinja2 · pyyaml（ECharts 走 CDN，可选 --offline 内联）
+requests · beautifulsoup4 · lxml · jinja2 · pyyaml（命令行报告内联本地图表资源）
 
 ## 测试
 
 ```bash
-python3 -m pytest tests/   # 23 个回归测试（JSON-LD 修复 / schema 四态 / 评分 / 渲染冒烟）
+python3 -m pytest tests/
 ```

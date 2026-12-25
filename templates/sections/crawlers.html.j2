@@ -1,7 +1,7 @@
 {% import "sections/_macros.html.j2" as m %}
 <section class="section" id="crawler-access">
   {% set bots = report.bots %}
-  {{ m.sub_head("AI 爬虫可达性", "以真实 UA 重放实测每个爬虫收到的响应（非 robots.txt 推断），并对照 robots.txt 声明策略。涵盖 crawler 可达性、robots.txt、crawlability。",
+  {{ m.sub_head("AI 爬虫可达性", "对照模拟 UA 的响应与 robots.txt 声明。平台爬虫的实际访问需查站方日志。",
       bots.verdict_zh or bots.verdict or "未测量",
       "good" if bots.verdict in ("OPEN","HEALTHY_PUBLISHER") else "warn" if bots.verdict == "PARTIALLY_BLOCKED" else "bad" if bots.verdict else "none") }}
 
@@ -13,7 +13,7 @@
   <div class="bigflag {{ 'good' if bots.verdict in ('OPEN','HEALTHY_PUBLISHER') else 'bad' }}">
     <h3>整体态势：{{ bots.verdict_zh or bots.verdict }}{% if bots.overall_score is not none %} · {{ bots.overall_score }}/100{% endif %}</h3>
     <p>
-      实测 {{ bots.probes | length }} 个爬虫，{{ n_blocked }} 个受阻。
+      模拟 {{ bots.probes | length }} 个 UA，{{ n_blocked }} 个受阻。
       {% if bots.wafs_detected %}WAF/CDN：{{ bots.wafs_detected | map(attribute="product") | join("、") }}。{% endif %}
       {% if bots.verdict == "HEALTHY_PUBLISHER" %}拦训练、放检索属健康出版方姿态，不计为问题。{% endif %}
     </p>

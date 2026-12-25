@@ -76,11 +76,17 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
             try:
                 r = get(url, timeout=timeout, headers={"User-Agent": meta["ua"]})
             except Exception as e:
+                if scope:
+                    probe["block_reason"] = "未测量"
+                    return probe
                 probe["blocked"] = True
                 probe["block_reason"] = f"request_error: {e}"
                 return probe
             body = r.text or ""
             probe["status"] = r.status_code
+            if scope and r.access["state"] != "normal":
+                probe["block_reason"] = "未测量"
+                return probe
             if r.status_code == 429 or r.status_code == 503:
                 if attempt == 0 and delay > 0:
                     time.sleep(delay * 3)
@@ -91,7 +97,7 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
             elif r.status_code in (403, 406):
                 probe["blocked"] = True
                 probe["block_reason"] = f"http_{r.status_code}"
-            elif is_challenge_page(body, r.status_code):
+            elif not scope and is_challenge_page(body, r.status_code):
                 probe["blocked"] = True
                 probe["block_reason"] = "challenge_page"
             else:
@@ -106,9 +112,15 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
         probe["block_reason"] = f"http_{probe['status']}"
         return probe
 
+    from .scope import active_scope
+    scope = active_scope.get()
     # 串行重放：并发会触发 WAF 的速率限制，把限流误判成针对性封禁
     for name, meta in AI_CRAWLERS.items():
         result["probes"].append(_probe_one(name, meta))
+        if scope and (scope.stopped or result["probes"][-1]["block_reason"] == "未测量"):
+            result["error"] = "访问受限或响应异常，模拟探测未完成"
+            result["verdict"] = "INCONCLUSIVE"
+            return result
         if delay > 0:
             time.sleep(delay)
 
