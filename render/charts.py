@@ -80,7 +80,7 @@ def compute_charts(report) -> dict:
     measured = [c for c in report.components if c.measured]
 
     # ── 仪表盘：有分数时显示 ────────────────────────────────
-    if should_render_chart("gauge", report) and measured:
+    if should_render_chart("gauge", report) and len(measured) > 1:
         cd["gauge"] = {"score": report.geo_score, "label": report.label_zh or report.label}
 
     # ── 雷达：至少 3 个已测维度时显示 ──────────────────────
@@ -169,13 +169,14 @@ def compute_charts(report) -> dict:
                                "not_sampled": sum(1 for i in inv if i.get("status") == "NotSampled")}
 
     # ── 新鲜度图表 ────────────────────────────────────────
-    fr = (report.fetch.get("freshness") or {})
+    fr = report.date_evidence.get("selected") or {}
 
     # 新鲜度时间轴：有日期数据时显示
     if should_render_chart("freshness", report) and fr.get("age_days") is not None:
         cd["freshness"] = {
             "age_days": fr["age_days"], "tier": fr.get("tier_zh") or fr.get("tier"),
             "best_date": fr.get("best_date"), "source": fr.get("source"),
+            "sampled_from": fr.get("sampled_from"),
             "fresh_boundary": 90, "stale_boundary": 365,
         }
 

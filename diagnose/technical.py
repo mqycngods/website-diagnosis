@@ -46,8 +46,10 @@ def check_technical(url: str, security_headers: dict = None, timeout: int = 10) 
             is_html = "text/html" in ct or "<!doctype" in r.text[:200].lower() or "<html" in r.text[:200].lower()
             if r.status_code == 200 and final_path == expected_path and not is_html:
                 llms[key] = True
+            elif r.status_code not in (200, 404, 410):
+                llms[key] = None
         except Exception:
-            pass
+            llms[key] = None
 
     return {
         "https": https,

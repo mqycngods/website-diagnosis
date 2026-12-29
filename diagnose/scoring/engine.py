@@ -61,7 +61,7 @@ def schema_baseline(schema: dict) -> int:
     if not schema:
         return 0
     inv = schema.get("inventory", [])
-    critical = [i for i in inv if i.get("impact") == "Critical"]
+    critical = [i for i in inv if i.get("impact") == "Critical" and i.get("status") != "NotSampled"]
     crit_present = sum(1 for i in critical if i.get("status") == "Present")
     base = round((crit_present / len(critical)) * 60) if critical else 0
     # sameAs：0 条=0，1-2 条=20，3-4 条=30，5+=40
@@ -79,7 +79,9 @@ def compute_baselines(*, citability: dict, bots: dict, technical: dict,
     cit = citability.get("average_citability_score") if ok(citability) else None
     bot = bots.get("overall_score") if ok(bots) else None
     tech = technical.get("security_score") if ok(technical) else None
-    sch = schema_baseline(schema) if ok(schema) else None
+    measured = ok(schema) and any(i.get("status") in ("Present", "Missing", "Broken")
+                                  for i in schema.get("inventory") or [])
+    sch = schema_baseline(schema) if measured else None
     return {
         "citability": cit,
         "content": cit,        # 内容质量以可引用性为代理回退

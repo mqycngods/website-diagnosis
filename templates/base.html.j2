@@ -72,7 +72,14 @@ a{color:inherit;text-underline-offset:3px;word-break:break-all}
 .p0-gate-body{margin:0;font-size:14.5px;line-height:1.75;color:var(--ink)}
 .p0-gate-jump{display:inline-flex;align-items:center;gap:6px;margin-top:14px;padding:7px 14px;border:1px solid var(--red);border-radius:var(--r-sm);background:var(--white);color:var(--red);font:700 12px/1.4 var(--mono);letter-spacing:.04em;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
 .p0-gate-jump:hover{background:var(--red);color:#fff}
-#p0-tier{scroll-margin-top:20px}
+.p0-gate.needs-review{background:var(--warm);border-color:var(--line);border-left-color:var(--amber)}
+.p0-gate.needs-review .p0-gate-label,.p0-gate.needs-review .p0-gate-jump{color:var(--ink-2);border-color:var(--line-strong)}
+#p0-tier{scroll-margin-top:20px;overflow-wrap:anywhere}
+#p0-tier article{margin:8px 0 16px;padding:14px 16px;border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:var(--r-sm);background:var(--white)}
+#p0-tier [data-confidence="deterministic"]{border-left-color:var(--red)}
+#p0-tier h5{margin:0;font-size:14px;line-height:1.6}
+#p0-tier p{margin:6px 0 0;font-size:13px;line-height:1.65;color:var(--ink-2)}
+#p0-tier a{color:var(--orange)}
 
 /* 组内 section 微调：executive 突出，appendix 降级 */
 .report-group-executive .section{box-shadow:var(--shadow)}
@@ -196,6 +203,8 @@ td.col-ellipsis{max-width:0}  /* 配合 table-layout:fixed 生效 */
 .dot.green{background:var(--green)}.dot.amber{background:var(--amber)}.dot.red{background:var(--red)}.dot.grey{background:var(--faint)}.dot.blue{background:var(--blue)}
 .bigflag{padding:18px 22px;border-radius:var(--r-md);border:1px solid;margin-bottom:16px}
 .bigflag.bad{background:var(--red-bg);border-color:var(--red-line)}
+.bigflag.warn{background:var(--amber-bg);border-color:var(--amber-line)}
+.bigflag.warn h3{color:var(--amber)}
 .bigflag.good{background:var(--green-bg);border-color:var(--green-line)}
 .bigflag h3{margin:0 0 6px;font:400 17px/1.4 var(--serif)}
 .bigflag.bad h3{color:var(--red)}.bigflag.good h3{color:var(--green)}
@@ -458,7 +467,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 </style>
 {% if offline and echarts_js %}
 <script>{{ echarts_js | safe }}</script>
-{% else %}
+{% elif not offline %}
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
 {% endif %}
 </head>
@@ -474,12 +483,13 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 <div class="layout">
   <aside class="toc">
     <h2>报告目录</h2>
+    {% if audit %}<a href="#audit">访问与页面证据</a>{% endif %}
 
     {# GROUP 01 — EXECUTIVE OVERVIEW #}
     <div class="toc-group">
       <div class="toc-group-title">01 总览</div>
       <a href="#p0-gate" class="toc-sub">P0 前置修改判定</a>
-      <a href="#geo-score" class="toc-sub">分析总结 · GEO 就绪度评分</a>
+      <a href="#geo-score" class="toc-sub">{{ "已测维度" if report.site_score is none else "分析总结 · GEO 就绪度评分" }}</a>
     </div>
 
     {# GROUP 02 — GEO DIAGNOSIS #}
@@ -505,27 +515,20 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
   </aside>
 
   <main class="content">
+    {% if audit %}{% include "sections/audit.html.j2" %}{% endif %}
     {# ══════════════════════════════════════════════════════════
        P0 前置修改判定 — 全报告最先看到的结论
        回答：动手前必须先修什么？
        ══════════════════════════════════════════════════════════ #}
-    {% if report.executive_summary.p0_blocking_note %}
-    {# 横幅配色必须跟「前置判定」正文同源：body 说「可进行」却标红是矛盾。
-       只有确定性阻塞（已确认、非 inferred）才标红；仅疑似阻塞时走绿色。 #}
-    {% if report.p0_blockers %}
-    {% set confirmed_p0 = (report.p0_blockers | rejectattr("confidence", "equalto", "inferred") | list | length) %}
-    {% else %}
-    {# 旧数据兜底：没有确定性阻塞清单时按 Critical finding 计数（与分析器口径一致） #}
-    {% set confirmed_p0 = (report.findings | selectattr("severity", "equalto", "Critical") | list | length) %}
-    {% endif %}
-    <div class="p0-gate {{ 'has-blocking' if confirmed_p0 > 0 else 'no-blocking' }}" id="p0-gate">
+    {% set review = report.blocker_review %}
+    {% set note = report.executive_summary.p0_blocking_note %}
+    <div class="p0-gate {{ 'has-blocking' if review.confirmed else 'needs-review' if review.pending or not report.p0_assessed else 'no-blocking' }}" id="p0-gate">
       <p class="p0-gate-label">P0 前置修改判定</p>
-      <p class="p0-gate-body">{{ report.executive_summary.p0_blocking_note }}</p>
-      {% if confirmed_p0 > 0 %}
-      <a href="#p0-tier" class="p0-gate-jump">查看 P0 清单 ↓</a>
+      <p class="p0-gate-body">{{ note }}</p>
+      {% if review.confirmed or review.pending %}
+      <a href="#p0-tier" class="p0-gate-jump">{{ '查看 P0 清单' if review.confirmed else '查看疑似项' }} ↓</a>
       {% endif %}
     </div>
-    {% endif %}
 
     {# ══════════════════════════════════════════════════════════
        GROUP 01 — EXECUTIVE OVERVIEW
@@ -536,7 +539,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
       <header class="group-head">
         <span class="group-no">01</span>
         <h2>总览</h2>
-        <p>Executive Overview · 10 秒看清 GEO 现状</p>
+        <p>{{ "本次检查范围与证据" if report.site_score is none else "Executive Overview · 10 秒看清 GEO 现状" }}</p>
         
       </header>
       {% include "sections/composite.html.j2" %}
@@ -630,6 +633,11 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 /* 行动方案 · tab 切换（优先级 / 页面 / 时间） */
 (function () {
   document.addEventListener("click", function (e) {
+    if (e.target.closest('a[href="#p0-tier"]')) {
+      var priority = document.querySelector('#action-plan .action-tab[data-view="priority"]');
+      if (priority) priority.click();
+      return;
+    }
     var tab = e.target && e.target.closest && e.target.closest(".action-tab");
     if (!tab) return;
     var viewName = tab.getAttribute("data-view");

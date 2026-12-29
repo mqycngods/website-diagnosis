@@ -141,15 +141,10 @@ def _format_analyzer_evidence(it: dict) -> str:
 
     # 2. 主页缺 Organization
     if kind == "homepage_missing_organization":
-        return ("虽然在部分文章页与产品页检测到了 Organization 声明，"
-                "但官方首页的源代码中没有任何 Organization 结构化数据。"
-                "首页是品牌的核心锚点，主页缺位会导致模型对品牌实体的识别依赖于深层子页。")
+        return "样本子页有组织声明，首页未见。请核对是否需要在入口说明组织身份。"
 
-    # 3. sameAs 缺失
     if kind == "organization_no_sameas":
-        return ("全站现有的 Organization 结构化数据中，sameAs 字段完全为空；"
-                "未声明任何指向 Wikipedia、Wikidata、LinkedIn、Crunchbase、YouTube 官方频道的权威链接，"
-                "导致 AI 搜索引擎无法建立实体对齐。")
+        return "样本组织标记中未见 sameAs。需要消除同名歧义时再补真实官方链接。"
 
     # 4. Organization 缺关键事实
     if kind == "organization_missing_facts":
@@ -162,19 +157,13 @@ def _format_analyzer_evidence(it: dict) -> str:
         products = (ev.get("products") or {}).get("value", [])
         return (f"抽样的 {pc} 个核心产品页（包括 {', '.join(products[:3])}）中，"
                 "Product 结构化数据的 brand 字段仅以纯文本输出品牌名，缺少 \"@type\": \"Brand\" 声明，"
-                "导致购物类 AI（如 Perplexity / ChatGPT Shopping）无法将产品与品牌实体绑定。")
+                "请结合产品正文核对品牌归属。")
 
-    # 6. Person 缺 sameAs
     if kind == "person_no_sameas":
-        name = (ev.get("person") or {}).get("value", "")
-        return (f"全站 {pc} 处引用的作者「{name}」Person 结构化数据中均无 sameAs 链接；"
-                "缺少指向作者真实 LinkedIn 档案或专业主页的锚点，无法向搜索引擎证明其在相关领域的专业背景。")
+        return f"样本中 {pc} 处作者标记未列 sameAs，请核对署名和可验证的作者介绍。"
 
-    # 7. Article.description 为空
     if kind == "article_description_empty":
-        return (f"抽样的 {pc} 篇博客文章中，Article 结构化数据的 description 字段均为空字符串；"
-                "虽然部分页面包含 HTML meta description，但结构化数据未同步，"
-                "导致 Google AIO 与 Perplexity 引用文章时无法直接提取摘要，只能降级抓取正文片段。")
+        return f"样本中 {pc} 篇文章未填标记摘要。按适用功能核实，不据此判断抓取或引用。"
 
     # 8. 绝对化表述
     if kind == "high_absolute_density":
@@ -205,8 +194,66 @@ def _format_analyzer_evidence(it: dict) -> str:
 
 
 def _blocker_list(raw) -> list:
-    """p0_blockers 归一为 list：报错 dict / 缺失一律当空清单（模板退回 findings 口径）。"""
+    """保留原始阻塞清单，未测状态由 p0_assessed 单独表示。"""
     return raw if isinstance(raw, list) else []
+
+
+def _technical_evidence(technical):
+    """Use only explicit observations of recognized headers. Counts alone are not rows."""
+    from diagnose.technical import HEADERS
+
+    if not _ok(technical):
+        return {"error": technical["error"]} if isinstance(technical, dict) and "error" in technical else {}
+    expected = [label for _, label, _ in HEADERS]
+    matrix = technical.get("security_matrix")
+    measured = {}
+    conflicts = set()
+    for row in matrix if isinstance(matrix, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("header")
+        if name not in expected:
+            continue
+        present = row.get("present")
+        if type(present) is not bool:
+            continue
+        # Older records have no value. Current collection stores a string and
+        # derives presence from its truth value, so both fields must agree.
+        if "value" in row and (not isinstance(row["value"], str) or bool(row["value"]) != present):
+            conflicts.add(name)
+        if name in measured and measured[name]["present"] != present:
+            conflicts.add(name)
+        measured[name] = row
+    raw = technical.get("llms")
+    llms = {key: raw[key] if isinstance(raw, dict) and type(raw.get(key)) is bool else None
+            for key in ("llms_txt", "llms_full_txt")}
+    rows = [measured[name] for name in expected if name in measured and name not in conflicts]
+    return dict(technical, security_matrix=rows, headers_measured=len(rows), llms=llms,
+                headers_pending=[name for name in expected if name in conflicts],
+                headers_present=sum(row["present"] for row in rows) if rows else None,
+                headers_total=len(expected))
+
+
+def _coverage_note(fetch, blocker_error):
+    """Check availability separately from the result of each blocker rule."""
+    missing = []
+    record = fetch if _ok(fetch) else {}
+    status = record.get("status_code")
+    count = record.get("word_count")
+    data = record.get("structured_data")
+    if type(status) is not int or not 200 <= status < 400:
+        missing.append("首页响应")
+    if type(count) is not int or count < 0:
+        missing.append("正文词数")
+    # [] is a measured absence. A missing/non-list field or an invalid block
+    # is not evidence of a completed check. JSON-LD may contain an array.
+    if not isinstance(data, list) or not all(isinstance(block, (dict, list)) for block in data):
+        missing.append("结构化数据记录")
+    if missing:
+        return "前置条件待核。请补齐或核对" + "、".join(missing) + "后重新检查。"
+    if blocker_error:
+        return "前置条件待核。请核对首页记录并重新运行阻塞检查。"
+    return ""
 
 
 def _issues_to_findings(issues: dict) -> list:
@@ -260,7 +307,7 @@ def build_report(work_dir: Path, domain: str, url: str,
 
 
 def build_report_from_dict(data: dict, domain: str, url: str,
-                           audit_date: str = None) -> ReportData:
+                           audit_date: str = None, *, samples: list[dict] | None = None) -> ReportData:
     """平台工具入口：直接接收 dict（各键对应原 work/*.json 内容）。
 
     与 build_report 完全等价，只是数据来源从文件换成内存对象——
@@ -272,7 +319,6 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     bots = data.get("bots") or {}
     citability = data.get("citability") or {}
     schema = data.get("schema") or {}
-    brand = data.get("brand") or {}
     technical = data.get("technical") or {}
     scores = data.get("scores") or {}   # agent 产出（可缺）
     articles = data.get("articles") or {}
@@ -327,23 +373,29 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                             weakest = min(ratios.items(), key=lambda x: x[1])[0]
                             b["agent_hint"] = DIMENSION_HINTS.get(weakest, "补充具体数字与事实，提高段落自包含性。")
 
-    # 新鲜度是文章级信号：首页无日期时，用最新鲜的抽样文章页代替（派生逻辑在 diagnose/context.py）
-    from diagnose.context import derive_site_freshness
-    fetch = derive_site_freshness(fetch, articles)
+    from diagnose.context import date_samples, dated_page, derive_site_freshness
+    technical = _technical_evidence(technical)
+    fetch = dated_page(fetch)
+    if samples is None:
+        samples = date_samples(articles, fetch.get("url") or url, fetch.get("query_sample"))
+    dates = derive_site_freshness(fetch, samples)
+    date_state = dates["state"]
 
     # P0 阻塞判定：render 路径同样现算一遍（规则同源），这样没有 analyze
     # 阶段 p0_blockers 的旧数据也能得到确定性口径——横幅的「疑似阻塞」提示
     # 与「P0 清单」是否出现必须来自同一份结果。
     blockers = data.get("p0_blockers")
+    blocker_error = False
     if not isinstance(blockers, list):
         try:
             from diagnose.blockers import compute_p0_blockers
             blockers = compute_p0_blockers(
                 fetch=fetch, bots=bots, schema=schema, issues=issues,
-                articles=articles, robots=data.get("robots"))
+                articles={"pages": samples}, robots=data.get("robots"))
         except Exception as e:  # 判定失败不阻断渲染，退回 findings 口径
             print(f"[build] ⚠️ P0 阻塞判定失败：{e}", file=sys.stderr)
             blockers = []
+            blocker_error = True
 
     # 六维得分：ScoreEngine 统一处理（agent override 优先，确定性 baseline 兜底）
     baselines = compute_baselines(
@@ -353,7 +405,13 @@ def build_report_from_dict(data: dict, domain: str, url: str,
     comp = [ComponentScore(key=c.key, name=c.name, score=c.score, weight=c.weight,
                            measured=c.measured, note=c.note) for c in cards]
     geo = engine.geo_score(cards)
-    label = _score_label(geo)
+    measured = [c for c in comp if c.measured]
+    scope = "site" if len(measured) > 1 else "dimension" if measured else "unmeasured"
+    label = _score_label(geo) if scope == "site" else ""
+    score_note = ""
+    if scope != "site":
+        score_note = (f"仅有{measured[0].name}一项得分，其他维度未测，无法评定整站表现。"
+                      if measured else "没有可核实的维度得分，无法评定整站表现。")
 
     # findings：来自 agent scores.json（中文） + 分析器产出的 issues（新）
     findings = []
@@ -469,9 +527,12 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         # 兜底 findings 与 agent findings 走同一把 P0 尺子：否则「拦训练类
         # 爬虫」会被硬编码成 Critical，在横幅写「可动工」时冒出 P0 卡。
         # 即便没有 agent scores，blockers 也已在上方由实测数据算好。
-        findings = [f for f in _fallback_findings(citability, bots, schema, fetch, brand)]
+        findings = [f for f in _fallback_findings(citability, bots, schema, fetch, date_state)]
         for f in findings:
-            f.severity = _cap_p0(f.severity, _finding_kind({"title": f.title}), blockers)
+            kind = _finding_kind({"title": f.title})
+            f.severity = _cap_p0(f.severity, kind, blockers)
+            if f.severity == "Critical":
+                f.kind = kind
 
     # 封闭词表中文伴生
     def fz(f: Finding):
@@ -537,12 +598,6 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         for p in bots.get("probes", []):
             p["bot_class_zh"] = ZH_BOT_CLASS.get(p.get("class", ""), p.get("class", ""))
 
-    # 新鲜度 tier 中文伴生
-    if _ok(fetch) and isinstance(fetch.get("freshness"), dict):
-        tier = fetch["freshness"].get("tier")
-        if tier:
-            fetch["freshness"]["tier_zh"] = ZH_FRESHNESS.get(tier, tier)
-
     def _format_date(raw):
         """ISO/RFC 等原始日期串 → YYYY-MM-DD；无法解析时原样返回。"""
         if not raw:
@@ -563,11 +618,14 @@ def build_report_from_dict(data: dict, domain: str, url: str,
                     pass
         return s
 
-    # 新鲜度显示日期统一为 YYYY-MM-DD（报告内唯一展示出口：模板 + 图表 tooltip）
-    if _ok(fetch) and isinstance(fetch.get("freshness"), dict):
-        fr = fetch["freshness"]
-        if fr.get("best_date"):
-            fr["best_date"] = _format_date(fr["best_date"])
+    # Keep the entry page observation separate from the selected sample.
+    for fr in (fetch.get("freshness"), dates["selected"]):
+        if fr:
+            tier = fr.get("tier")
+            if tier:
+                fr["tier_zh"] = ZH_FRESHNESS.get(tier, tier)
+            if fr.get("best_date"):
+                fr["best_date"] = _format_date(fr["best_date"])
 
     # ── 构建客户报告数据层 ──────────────────────────────────
     # 准备 diagnostics 字典
@@ -650,12 +708,42 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         roadmap = []
         chart_visibility = {}
 
+    chart_visibility["freshness"] = dates["selected"].get("age_days") is not None
+    coverage_note = _coverage_note(fetch, blocker_error)
+    if not blockers:
+        executive_summary.p0_blocking_note = coverage_note or "本次已检查的项目中未发现确定阻塞。未测项目仍需核对。"
+    elif score_note:
+        # Preserve the blocker evidence without implying readiness for a site-wide assessment.
+        confirmed = [b["title"] for b in blockers if b.get("confidence") == "deterministic"]
+        pending = [b["title"] for b in blockers if b.get("confidence") != "deterministic"]
+        notes = [coverage_note] if coverage_note else []
+        if confirmed:
+            notes.append(f"已确认 {len(confirmed)} 项 P0 级阻塞，请先修复{'、'.join(confirmed)}。")
+        if pending:
+            notes.append(f"已有 {len(pending)} 项疑似阻塞（{'、'.join(pending)}），请逐项复核。")
+        executive_summary.p0_blocking_note = " ".join(notes)
+    elif coverage_note:
+        if any(b.get("confidence") == "deterministic" for b in blockers):
+            # Preserve the established repair priority, including any pending items.
+            executive_summary.p0_blocking_note += " " + coverage_note
+        else:
+            titles = "、".join(b["title"] for b in blockers)
+            executive_summary.p0_blocking_note = (
+                f"{coverage_note} 已有 {len(blockers)} 项疑似阻塞（{titles}），请逐项复核。"
+            )
+
+    if score_note:
+        chart_visibility["gauge"] = False
+        executive_summary.overall_assessment = score_note
+        executive_summary.recommended_next_step = "核对已记录的证据，在授权范围内补充未测维度。"
+
     # ── 构建最终 ReportData ──────────────────────────────────
     report = ReportData(
         domain=domain, url=url,
         audit_date=audit_date or date.today().isoformat(),
         geo_score=geo, label=label, label_zh=ZH_LABEL.get(label, label),
-        description=scores.get("description", "") if _ok(scores) else "",
+        description=score_note or (scores.get("description", "") if _ok(scores) else ""),
+        score_scope=scope, score_note=score_note, date_state=date_state, date_evidence=dates,
         components=comp,
         citability=citability, bots=bots, robots=robots, schema=schema, fetch=fetch,
         brand={}, technical=technical, scores=scores,
@@ -667,59 +755,51 @@ def build_report_from_dict(data: dict, domain: str, url: str,
         priority_actions=priority_actions,
         roadmap=roadmap,
         chart_visibility=chart_visibility,
-        p0_blockers=_blocker_list(blockers),
+        p0_blockers=_blocker_list(blockers), p0_assessed=not coverage_note,
+        p0_coverage_note=coverage_note,
     )
 
     return report
 
 
-def _fallback_findings(citability, bots, schema, fetch, brand=None) -> list:
+def _fallback_findings(citability, bots, schema, fetch, date_state) -> list:
     """无 agent scores.json 时，由确定性数据生成中文兜底 findings。"""
     out = []
     if _ok(bots):
         for p in bots.get("probes", []):
             if p.get("blocked") and p.get("bot") in ("GPTBot", "ClaudeBot", "PerplexityBot", "OAI-SearchBot"):
                 out.append(Finding(
-                    title=f"爬虫 {p['bot']} 被拦截",
-                    evidence=f"{p['bot']} 实测返回 HTTP {p.get('status')}（{p.get('block_reason')}）",
-                    impact="该爬虫所服务的 AI 平台无法读取并引用你的内容。",
-                    fix=f"在 CDN/WAF 白名单中放行 {p['bot']}。",
-                    confidence="Confirmed", severity="Critical", layer="domain",
+                    title=f"模拟 {p['bot']} 访问异常",
+                    evidence=f"模拟 UA 返回 HTTP {p.get('status')}（{p.get('block_reason')}）",
+                    impact="该次模拟请求未取得预期内容，平台实际访问情况待核。",
+                    fix="按时间和路径核对站方日志及防护事件，获准后在同一出口以相同 UA 复测。",
+                    confidence="Likely", severity="High", layer="domain",
                 ))
     if _ok(fetch) and not fetch.get("has_ssr_content", True):
         out.append(Finding(
-            title="AI 爬虫看到的是空页面（无 SSR 内容）",
-            evidence="服务端 HTML 几乎不含正文，内容依赖 JavaScript 执行后生成。",
-            impact="多数 AI 爬虫不执行 JS，收到的是无可引用内容的空壳。",
-            fix="为可索引路由启用服务端渲染（SSR）或静态预渲染。",
-            confidence="Confirmed", severity="Critical", layer="template",
+            title="静态样本正文线索不足",
+            evidence="当前样本未达到本地正文阈值。",
+            impact="实际渲染后可见内容待核。",
+            fix="核对资源加载和渲染结果，并检查网址检查工具中的正文。",
+            confidence="Likely", severity="Medium", layer="template",
         ))
-    if _ok(schema) and not schema.get("has_organization"):
+    if _ok(schema) and schema.get("has_organization") is False:
         out.append(Finding(
-            title="缺少 Organization 实体 Schema",
-            evidence="未检测到 Organization / LocalBusiness JSON-LD。",
-            impact="AI 系统无法把你的站点识别为可验证的实体，难以建立实体图谱。",
-            fix="添加含 name/url/logo/sameAs 的 Organization JSON-LD。",
-            confidence="Confirmed", severity="High", layer="template",
+            title="样本未见组织标记",
+            evidence="检查过的标记中未见 Organization 或 LocalBusiness。",
+            impact="先确认可见正文能否辨认主体。",
+            fix="如适用，按已核实的名称和网址补充组织资料。",
+            confidence="Confirmed", severity="Low", layer="template",
         ))
-    if _ok(schema) and schema.get("sameas_count", 0) < 3:
+    # A template finding maps to the homepage. Sample-only absences cannot justify it.
+    if date_state == "absent" and fetch.get("freshness"):
         out.append(Finding(
-            title=f"sameAs 实体链接不足（当前 {schema.get('sameas_count', 0)} 条）",
-            evidence=f"Organization schema 的 sameAs 仅 {schema.get('sameas_count', 0)} 条，少于建立实体图谱所需的 3-5 条。",
-            impact="AI 无法确认各平台资料属于同一实体，品牌权威难以累积。",
-            fix="补齐企业官方社交主页、行业目录、企业信息库等 sameAs 链接。",
-            confidence="Confirmed", severity="High", layer="domain",
+            title="已测内容无机器可读日期",
+            evidence="在有提取记录的页面中未检测到 dateModified / <time datetime> / Last-Modified。",
+            impact="读者和检索系统难以核实这些页面的更新时间。",
+            fix="核对已测页面的实际发布日期或更新时间，再补充适用的日期标记。",
+            confidence="Confirmed", severity="Medium", layer="template",
         ))
-    if _ok(fetch):
-        fr = fetch.get("freshness", {})
-        if fr.get("tier") == "unknown":
-            out.append(Finding(
-                title="内容无机器可读日期",
-                evidence="未检测到 dateModified / <time datetime> / Last-Modified。",
-                impact="AI 无法验证内容时效性，倾向引用有明确更新时间的页面。",
-                fix="为内容页添加 <time datetime> 或 Article datePublished/dateModified。",
-                confidence="Confirmed", severity="Medium", layer="template",
-            ))
     sev = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
     out.sort(key=lambda f: sev.get(f.severity, 4))
     return out

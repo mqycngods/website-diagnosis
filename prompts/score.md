@@ -62,115 +62,25 @@
 
 **基线锚点（硬性）**：`site_analyze` 返回的 `baseline_scores` 是服务端对同样数据算出的确定性分。你的五维分若与某维基线偏离超过 **±15**，必须在 `note` 里说明偏离理由（实测证据支持）；没有理由的偏离会被视为评分失真。`citability` 维度直接取 `average_citability_score`，不得自行调整。
 
-## Critical（P0）判定依据 — 五类 GEO 阻塞
+## Critical（P0）与证据范围
 
-打 Critical 前先问一句：**在修好它之前，无论内容和 schema 怎么补，AI 是否都不可能引用这家站？**
-答案是「是」才够 Critical。凡是「会影响表现」而不是「切断引用」的，一律降级。
-
-Critical 只出自以下五类，逐层判断：
-
-### 1. 抓取通道被切断（最硬）
-
-AI 爬虫根本拿不到页面。任一成立即为 Critical：
-
-- **WAF / CDN 按 UA 拦截**：Cloudflare 托管挑战、防火墙规则拦掉 GPTBot / ClaudeBot / PerplexityBot / OAI-SearchBot。人肉打开完全正常、AI 侧 403，是最隐蔽的阻塞
-- **robots.txt 禁止检索类爬虫**：注意区分——禁 GPTBot / ClaudeBot（训练类）只是不参与训练；禁 **OAI-SearchBot / Claude-SearchBot / PerplexityBot**（检索类）才是真断供，站点在 ChatGPT Search 与 Perplexity 中彻底消失。**`Disallow: /` 全站通配禁止同属本类**：即使 UA 重放实测仍可达（爬虫当前忽略 robots 继续抓），配置意图与现状矛盾，爬虫政策一旦收紧即断供
-- **无 SSR / 预渲染**：服务端 HTML 是空壳，正文依赖 JS 生成。多数 AI 爬虫不执行 JS
-- **正文被墙遮挡**：登录墙、cookie 同意遮罩盖住正文、付费墙
-- **页面发现不了**：无 sitemap、sitemap 全 404 或过期、导航靠 JS 拼装、内链断，爬虫只能摸到首页
-- **全面 5xx 或响应极慢**：AI 爬虫的超时阈值比 Googlebot 保守得多
-
-### 2. 抓到了但读不出内容
-
-页面拿到了，但正文里没有可提取的信息：
-
-- 核心信息全在**图片 / Canvas / 视频**里（产品参数做成图、公司简介做成海报）
-- 关键内容放在**PDF 单独文件**，页面正文只有「下载白皮书」
-- **标题层级缺失或混乱**，正文全 div 堆砌、无语义标签
-- 文案是**营销短句堆叠**，没有一句完整、自包含的可摘取陈述
-
-**边界（防误判）**：本类只覆盖「机器侧**没有**可读的实质正文」——纯口号、纯图片、纯 div 残渣。**正文有完整段落但可引用性低（缺数据密度、缺来源、段落不合摘取习惯，如「871 词但 0 个数字、段落全 D 级」）不属于本类**——AI 读得到、引得动，只是引用价值低，属内容质量问题，定 **High**，进 medium_term，**不进 P0**。判断口诀：阻塞让 AI「读不到」，低可引用性只是让 AI「不想引」。
-
-### 3. 读懂了但不敢引用（GEO 与 SEO 最大的分野）
-
-AI 的引用决策本质是一次**事实核验**。矛盾的数据比缺失的数据更危险——缺失只降低权重，矛盾直接触发不信任：
-
-- **品牌身份自相矛盾**：联系方式、地址、公司全称存在多套值（典型：模板占位邮箱 `contact@yourstore.com`、境外模板残留的假电话假地址）
-- **同一实体跨处冲突**：schema 作者是 A、文末 About the Author 介绍 B/C/D；页面写成立 1994、About 页写 2003
-- **结构化作者 / 组织信息全站消失**：无 Organization、无 Person
-- **零数据、零来源、零署名**：通篇「行业领先」「全球第一」，无可核验数字、无第三方出处、无可追责作者
-
-### 4. 实体锚定断裂
-
-被引用了，但 AI 认不出这是谁：
-
-- **全站无 Organization schema**，或只在子页有、首页没有（首页才是品牌官方声明页）
-- **Organization.sameAs 为空**：无法把品牌字符串绑定到 Wikidata / LinkedIn / Crunchbase 上的同一实体。**定级单独看**：仅当全站无 Organization（品牌根本没锚定）时才随本类升 Critical；**有 Organization 时 sameAs 空 → 定 High**（削弱外部图谱对齐，但不切断引用）
-- **下游实体不指回上游**：Product.brand 是纯文本而非指向 Organization 的 `@id`；Article.publisher 不指 Organization——产品页和文章页在 AI 眼里是孤岛
-- **无稳定 `@id`**：同一实体在不同页面被识别成不同东西
-
-### 5. 时效性（准阻塞）
-
-- 全站**无任何机器可读日期**（dateModified / `<time datetime>` / sitemap lastmod）
-- 首页内容长期未更新，而同类竞品持续更新——检索类查询进不了候选池
-
----
-
-## severity 分级矩阵
-
-确定是 Critical 后，其余各级按同一套逻辑分层：
-
-| severity | 判定标准 | 建议窗口 |
-|---|---|---|
-| **Critical** | 命中上述五类之一——不修则零引用 | 0-7 天 |
-| **High** | 不阻塞引用，但明显压低引用概率与质量（如 citability 偏低、内容深度不足、缺日期之外的 schema 短板） | 1-4 周 |
-| **Medium** | 优化项，有影响但可延后 | 1-3 月 |
-| **Low** | 边缘优化 / 防御性工作 | 长期 |
-
-**修复成本只影响排序，不影响定级**：
-- 若一条 finding 影响大但修复需数周到数月（Wikidata 词条、第三方媒体报道积累、品牌外部档案建设），severity **不能**仅因影响大就标 Critical——应标 Medium 或 Low，对应行动进 `strategic`
-- 若一条 finding 修复极快但影响微弱（补 favicon、加 referrer-policy），severity 不能仅因快就标 Critical——应标 Medium 或 Low
-
-**一句话概括**：Critical 是「通路问题」和「可信度崩塌问题」，不是「内容质量问题」。内容质量决定能拿多少引用，通路和可信度决定能不能拿到引用。
-
-## finding 准入门槛（防「什么都算 GEO 问题」）
-
-以下情况的问题**不应单独成 finding**，应合并到执行计划的「每月维护任务」checklist：
-
-- 与 GEO 弱相关的站点安全 / 性能 / 合规卫生项（典型：安全响应头、favicon、图片压缩、JS 混淆、w3c 校验警告、CDN 缓存策略、HTTP/2 配置）
-- AI 爬虫不读取、不影响引用、不影响抓取的纯视觉 / 纯前端问题
-- 判断标准：**如果一个普通 AI 爬虫（GPTBot / ClaudeBot / PerplexityBot）在抓取页面时完全不会「感知」到这个问题，它就不该单独成卡**。安全响应头就属于此类——GPTBot 不会因为缺 HSTS 就少引用你一段文字
-
-**例外**：若该类问题被行业普遍认定为信任信号（如 HTTPS 本身缺失、明确的钓鱼/仿冒风险、严重的混合内容警告），仍可单独成卡，但 severity 上限为 Medium。
+以本次 URL 范围的可复核问题及实际业务依赖排期。P0 仅用于已确认、影响当前任务的访问或事实冲突。疑似挑战、模拟 UA、静态空壳、篇幅、无日期、未发现标记或署名均需按页型核实。无确定阻塞可空列。P1 为影响关键决策的问题，P2 为内容和展示改善，P3 为长期维护。分数和工期只用于本地排序，不为排名、抓取或引用概率背书。
 
 ## finding 根因归并规则（防拆分过细）
 
 写 `findings` 数组前，必须先做**根因聚类**：
 
 1. 把候选问题列成草稿，每条标注「根因」（缺什么 / 错什么 / 多什么）
-2. **同根因必须合并**：若两条草稿的根因相同（例：「主页缺第三方外链」与「主页无权威引用」），必须合并为一条 finding，**不允许拆成两条不同 severity**。**高频重复示例**：「首页零结构化数据」与「首页缺 Organization schema」同根因（首页无 JSON-LD），必须合并为一条，如「首页无任何 JSON-LD（含 Organization），品牌官方声明页在机器侧空白」
+2. **同根因必须合并**：若两条草稿的根因相同（例：「主页缺第三方外链」与「主页无权威引用」），必须合并为一条 finding，**不允许拆成两条不同 severity**。**高频重复示例**：「首页零结构化数据」与「首页缺 Organization schema」同根因（首页无 JSON-LD），必须合并为一条，如「首页无任何 JSON-LD（含 Organization），另核正文能否确认品牌」
 3. **跨维度同根因也必须合并（最常漏）**：同一件事换维度措辞再写一遍仍是重复。「首页零 JSON-LD」「品牌在官方声明页上没有任何结构化锚点」「主页缺 Organization schema（其他页面有）」三条同根因（首页无 JSON-LD / 无 Organization）→ 只留 1 条，用品牌实体措辞立卡，schema 检测数据写进 `evidence`。合并后该根因在整个 scores.json 中**只出现一次**——禁止在 schema 维度写一条、platform 维度再写一条；severity 取被并条目中的最高档
 4. **现象与测量必须合并**：若两条草稿是同一根因的「现象」与「测量」（例：「citability 低」是现象，「具体数字=0」是测量），必须合并——把测量数据写进 `evidence` 字段，不要单独立一条
 5. **依赖链不拆**：若 B 是 A 的依赖（例：ItemList 依赖 Product schema），它们仍是两条独立 finding（修复动作不同），但 severity 应保持一致或 B ≤ A——**禁止** A 标 Critical 而 B 标 Low 这种「前置比后续还轻」的倒挂
 
 **数量约束**：`findings` 数组总数期望 **6-10 条**；>12 条说明拆分过细，<5 条说明归并过度或漏诊。
 
-## 协议权重表（GEO 原生 > SEO 原生 > 通用 Web）
+## 按证据区分搜索要求和本地评分
 
-评分与定级时，按协议与 GEO 的相关度加权：
-
-| 协议类别 | 内容 | GEO 权重 |
-|---|---|---|
-| **GEO 原生协议** | llms.txt / llms-full.txt、JSON-LD Schema、Article.datePublished / `<time>` 标签、sameAs | **最高**——AI 引擎专用，直接影响引用与理解 |
-| **SEO 原生协议** | robots.txt / sitemap.xml、canonical / hreflang、Open Graph / Twitter Card | **中等**——GEO 沿用，间接影响 |
-| **通用 Web 协议** | 安全响应头（HSTS / CSP / X-Frame-Options）、性能优化（图片压缩 / 缓存 / CDN）、favicon / manifest.json | **低**——AI 爬虫不读或弱相关 |
-
-**结构性缺陷放大效应**：若站点存在特定结构性缺陷，对应 GEO 原生协议的价值会**显著放大**，评分与定级时应上调一档。典型放大场景：
-- URL 层级混乱（文章与产品混在根路径）→ llms.txt 的价值从 Medium 升到 High，因为它能显式告诉 AI 页面类型分类，弥补 URL 缺陷
-- 多语言站点 hreflang 缺失 → canonical 与 sitemap 的价值放大
-- 全文动态渲染（CSR）无 SSR → robots.txt 与 sitemap 的兜底价值放大
-
-发现放大场景时，必须在 finding 的 `evidence` 或 `impact` 字段中**显式说明**「因站点存在 X 结构性缺陷，本协议的价值被放大」。
+最低技术条件逐 URL 核对 Googlebot 可访问、最终 HTTP 200 和可索引正文。禁爬可能使 noindex 无法被读取。区分摘要限制、脚本渲染、GSC 实时测试及有日期的实际收录结果。训练许可、模拟 UA、可读性与站内评分不证明收录或引用。内链、规范页和地图是发现与整合线索。结构化数据按适用功能核对可见原文。llms.txt、专用标记、字数和固定结构都不作为 Google 准入条件，也不承诺引用。仅描述本次 URL 样本，未知与未覆盖分开。
 
 ## finding 原子性规则（防打包时间窗差异巨大的工作）
 
@@ -199,7 +109,7 @@ AI 的引用决策本质是一次**事实核验**。矛盾的数据比缺失的�
 4. **未测量的项写"未测量"**，不猜值。
 5. quick_wins ≤ 4 小时可完成；medium_term 1-5 天；strategic 数周持续投入。
 5.1 **行动不重复**：同一修复动作（同根因、同对象）在 quick_wins / medium_term / strategic 三个数组中**只出现一次**，选最贴合耗时的一档；禁止「补 Organization schema」同时出现在 quick_wins 和 medium_term 这类跨数组重复，也禁止同数组内换措辞重复。
-6. 修复建议要具体到可执行（"在 Cloudflare 白名单放行 GPTBot"，不是"优化爬虫配置"）。
+6. 先看 access.json 的响应记录。遇验证、限流或拒绝即停止探测，同一原因只列一次。没有正文时暂停相关评分。模拟 UA 只说明该次请求的结果，先按时间、路径和出口核对站方日志，获准后按同样条件复测。不得建议关闭防护或仅凭 UA 放行。
 6.1 **sameAs 评分边界**：sameAs 完整性仅对 Organization 强制（品牌实体对齐外部账号是品牌权威的核心信号）。对 Person：仅当作者是公开身份的外部专家/记者/行业 KOL（有 LinkedIn/Twitter/个人主页/Wikipedia 等真实可验证锚点）时才评分 sameAs；若作者为企业内部编辑/内容团队/匿名笔名/AI 生成占位名（无公开社交足迹），**不评分、不写 finding**——硬造 sameAs 反而会被 AI 反作弊判定为虚假身份。此时更合理的建议是把 `Article.author` 改为 `@type: Organization`（品牌作为发布者）或「编辑团队」实体。
 7. **每个维度的 `note` 必填且 ≤120 字**——雷达图 tooltip 与「各维度得分理由」折叠面板都依赖这个字段。note 应说明：得分依据的关键实测值 + 主要扣分点。例：「首页 6 段 3F/2D，统计密度与独家信号几乎全为 0，无任何段落达到可直接引用标准」。空 note 会让报告该维度显示"未提供评分理由"。
 
@@ -218,7 +128,7 @@ b. 对应的 finding `severity ∈ {Critical, High}`；Medium 级仅当 quick_wi
 2. **解锁作用**：能解锁后续任务的排前。典型前置链：`Organization schema → Product schema → ItemList`、`Organization → Article.publisher`、`Organization → sameAs 配置`。如果一条 quick_win 是其他 quick_win 或 medium_term 任务的前置依赖（提供 `@id`、提供模板改动基础），它必须排前
 3. **修复成本**：前两项相同时，耗时短的排前
 
-**禁止情形**：把「30 分钟能做完但只对应 Medium finding」（例如补安全响应头、写 llms.txt）排在「2 小时做完但对应 Critical finding」（例如注入 Organization schema）前面。耗时不是排序的主键，severity 才是。
+**禁止情形**：把「30 分钟能做完但只对应 Medium finding」（例如补安全响应头）排在「2 小时做完但对应 Critical finding」（例如注入 Organization schema）前面。耗时不是排序的主键，severity 才是。
 
 **自检**：写完 quick_wins 后逐条标注「本条修复对应 findings 数组中第几条、severity 是什么」；若数组中存在 Medium 而 findings 里仍有 Critical/High 未被 quick_wins 或 medium_term 覆盖，说明排错，重做。
 
@@ -280,26 +190,7 @@ b. 对应的 finding `severity ∈ {Critical, High}`；Medium 级仅当 quick_wi
    - 检查同页其他 `<script type="application/ld+json">` 块是否能够正常解析？
    - 若损坏的仅是其中一个 Block（例如包含 WebSite/BreadcrumbList），而同页独立的 NewsArticle、FAQPage、Product 块仍能正常被解析，**禁止在 evidence/impact 中断言「全站 Schema 崩溃」或「大模型完全无法解析任何内容」**，必须客观阐述为：「第 N 个 Script 块（包含 X 实体）因语法错误被解析器废弃，同页独立的 Y 实体依然可解析，但存在实体悬空引用/GSC 报警风险」。
 5. `fix` 给出**可直接落地的代码片段**（例如 Liquid/PHP 模板清洗代码，或删除 `//` 注释的标准 JSON）
-6. **severity 判定原则**：
-   - 若损坏的 Block 包含全站级主核心实体（如 Organization / WebSite）导致核心实体断链，且修复极为简单（分钟/小时级，如删除几行注释），应作为 **P0 Quick Win（Critical 或 High）**，理由是「修复成本极低，却能立即消除 GSC 报警并补齐实体链」，而非「灾难性阻断」。
-   - 若损坏的仅是非核心辅助块（如某一局部 BreadcrumbList），且不阻塞其他实体，severity 定为 **Medium 或 High**。
-
-### field_issues 处理
-
-`schema.json.field_issues` 列出 JSON-LD 字段级质量问题（HTML 实体编码、HTML 标签、字段缺失等）。每条 issue 应转化为一条 Medium/High 级 finding，evidence 引用 `sample` 字段的实际值。
-
-### 电商站点首页推荐产品（Featured Products）与 ItemList Schema 检查规范（重要）
-
-当站点为电商站点（Shopify / WooCommerce / DTC 品牌站）时，Agent **必须专项检查首页是否正确输出了产品推荐聚合层 Schema**：
-
-1. **核对首页视觉内容与结构化数据**：
-   - 检查首页 `fetch.json` 正文中是否包含「热销产品（Best Sellers）」、「主推系列（Featured Products）」、「选购指南（Find the Right One）」等推荐模块；
-   - 检查首页的 `structured_data` 是否部署了 `@type: "ItemList"`（列表）或轻量产品引用。
-2. **研判对 AI Shopping 的业务影响**：
-   - 若首页有主推产品推荐区，但全站首页完全缺少 `ItemList` 结构化数据：
-     - **业务痛点**：AI Shopping Agent（如 ChatGPT Search 购物推荐、Perplexity 购物助手等）在浅层抓取全站最高权重页（首页）时，只能拿到纯视觉轮播碎片，无法在单次请求中快速提取主推产品清单与型号映射，降低了品牌核心产品在 AI 购物问答中的推荐权重。
-     - **判定级别**：应作为一条 **High 或 Medium 级别 finding**（layer: `template`）。
-     - **修复建议（fix）**：给出在首页推荐组件（如 `featured-products.liquid` / `featured-collection.liquid`）中注入 `@type: "ItemList"` JSON-LD 的标准代码示例（使用 `itemListElement` 包装轻量 `Product` 引用与 `@id`，切忌直接堆砌不规范的独立 Product）。
+6. 按页面和展示功能核对必需、建议和可选字段。先确认解析失败的块、受影响的实体、正文证据及适用功能，缺推荐项不自动升级。首页列表可按需要描述，不能以 ItemList 推测推荐权重。商品价格只比较同市场、型号、版本、币种与交易条件，歧义待核。
 
 ### 行业自适应外链与权威度研判规范（跨行业通用）
 
@@ -346,32 +237,28 @@ b. 对应的 finding `severity ∈ {Critical, High}`；Medium 级仅当 quick_wi
 | `fetch.json：h1_tags=[]` | 首页 HTML 中未检测到任何 H1 标签；H2/H3 多处为空字符串 |
 | `brand.json：wikipedia.has_wikipedia_page=false` | 通过 Wikipedia / Wikidata 官方 API 检索「品牌名」，均无词条 |
 | `technical.json：headers_present=1/6` | 实测首页响应头：仅含 HSTS，缺 CSP、X-Frame-Options 等其余 5 项 |
-| `pages.json：missing=['support','faq']` | 全站未发现「支持」与「FAQ」独立页面，页脚与导航均无对应入口 |
+| pages.json 的 missing 含 support、faq | 本次样本未确认支持和问答入口，核对导航、页内内容与完整清单 |
 
 ## 页面分析边界（硬性约束，防硬编码猜 URL）
 
-7. **只分析 `work/*.json` 里真实采集到的页面**。功能页（Support/FAQ/Contact/About/Warranty）以 `pages.json` 为准：只在 `pages.json.found` 里出现、且 `status_code < 400` 的页面才可作为诊断对象。
-8. **严禁自行拼 URL**（如 `域名+/support`、`域名+/pages/support`）。`pages.json.missing` 里列出的类型 = 站点未发布该类页面，应写成"未发布 Support 页 / 建议增设 FAQ"这类**建设性 finding**，绝不虚构一个页面去分析。
-9. `pages.json.found[t]` 若带 `note`（发现的链接返回 4xx），按**缺失**处理，并在 finding 中引用真实状态码（如"Support 链接实际返回 404"）。
+7. **只分析 `work/*.json` 里真实采集到的页面**。功能页（Support/FAQ/Contact/About/Warranty）以 `pages.json` 为准：只在 `pages.json.found` 里出现、且终态 200、正文可读 的页面才可作为诊断对象。
+8. 不猜网址。missing 只表示本次未确认，核实对应内容及用户需要后再提建议。
+9. 列出实测终态。404/410 仅说明该地址的响应。401/403/429 分别核授权、拒绝及限流。无证据不能判页面未发布。
 
 ### FAQ 页诊断规则（防误报）
 
-**独立 FAQ 页不是 GEO 的必要条件**。AI 检索（Google AIO / Perplexity / ChatGPT）认的是 `FAQPage schema`，不是「FAQ 页」这个 URL 形态。
+问答按读者需求组织。Google 自 2026-05-07 停止展示 FAQ 富结果，6 月 15 日移除文档。
 
-10. **先查 schema.json 的 FAQPage 状态**：
-    - `FAQPage: Present`（无论内嵌在博客/产品页还是独立页）→ AI 已可提取问答对，「缺独立 FAQ 页」**不构成 GEO finding**，不评分、不写。
-    - `FAQPage: Missing` 且 `pages.json.missing` 含 `faq` → 可写 Medium 级建设性 finding，建议增设 FAQ 内容（独立页或内嵌模块均可）。
-    - `FAQPage: Missing` 但博客/产品页正文明显有 Q&A 模块（仅缺 schema）→ 应写「为现有 Q&A 内容补 FAQPage schema」，而非「新建独立 FAQ 页」。
-    - `pages.json.found.faq` 存在但 `issues.json` 报 GEO-COV-008（FAQ 页有内容无 FAQPage schema）→ 直接引用该规则证据，finding 是「补标注」而非「建页面」。注意：FAQ 页可能位于 `/blogs/faq` 等非标准路径（Shopify 常见），discovery 已能识别，不要再自行拼 `/pages/faq` 猜测。
+10. 不因缺 FAQPage、Article.description 或独立问答页扣分，也不从抽样未发现外推全站。
 
 ### Contact 页诊断规则（防误报）
 
-**独立 Contact 页也不是 GEO 的必要条件**。AI 与 Google 看的是「联系方式是否可被结构化识别」，不是 URL 形态。
+**独立 Contact 页也不是 GEO 的必要条件**。核对可见的有效联系方式。
 
 11. **先查 Organization schema 的 contactPoint 与首页/页脚/About 页正文**：
     - `Organization.contactPoint` 已配置（邮箱/电话/工单入口任一）→ 联系方式已被结构化，「缺独立 Contact 页」**不构成 GEO finding**，不评分、不写。
     - 首页/页脚/About 页正文有可见的联系邮箱/电话/表单（即便无 contactPoint schema）→ 降级为 Low 级建议「为现有联系方式补 contactPoint schema」，**不要求新建独立 Contact 页**。
-    - 全站完全无任何联系方式（既无 schema 也无正文披露）→ 才写 Medium/High finding「缺失联系方式，E-E-A-T 信任分受损」，建议披露联系方式（独立页或页脚/About 内嵌均可）。
+    - 样本未见有效联系方式时，请站方确认联系方式和服务需要，再建议补充可见信息。
 
 ## 术语表（保持一致）
 

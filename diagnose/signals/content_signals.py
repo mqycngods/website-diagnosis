@@ -62,9 +62,18 @@ def _count_absolute_terms(text: str) -> list:
     return hits
 
 
-def _count_numbers(text: str) -> dict:
-    matches = NUMBER_RE.findall(text)
-    return {"count": len(matches), "examples": matches[:10]}
+def _count_numbers(text: str, view=None) -> dict:
+    from ..access import display_text
+    matches = list(NUMBER_RE.finditer(text))
+    if view is None:
+        view = text
+    return {"count": len(matches),
+            "examples": [display_text(view[m.start():m.end()]) for m in matches[:10]]}
+
+
+def text_measurements(text, view=None):
+    """Count on source text, keeping only safe numeric examples for replay."""
+    return {"length": len(text), "numbers": _count_numbers(text, view)}
 
 
 def _classify_links(external_links: list, current_url: str = "") -> dict:
@@ -127,13 +136,16 @@ def gather(page: dict) -> dict:
         return {}
     url = page.get("url", "")
     text = page.get("text_content", "") or ""
+    measured = page.get("text_measurements")
+    if not isinstance(measured, dict) or not isinstance(measured.get("numbers"), dict):
+        measured = text_measurements(text)
 
     return {
         "url": make_signal(url, "page.url"),
-        "text_length": make_signal(len(text), "page.text_content.length"),
+        "text_length": make_signal(measured.get("length", len(text)), "page.text_content.length"),
         "word_count": make_signal(page.get("word_count") or 0, "page.word_count"),
         "absolute_terms": make_signal(_count_absolute_terms(text), "text_content"),
-        "numbers": make_signal(_count_numbers(text), "text_content"),
+        "numbers": make_signal(measured["numbers"], "text_content"),
         "heading_structure": make_signal(
             page.get("heading_structure", []) or [], "HTML headings"),
         "links": make_signal(

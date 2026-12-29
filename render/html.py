@@ -34,6 +34,7 @@ def _make_env() -> Environment:
         trim_blocks=True, lstrip_blocks=True,
     )
     env.filters["autolink"] = _autolink_urls
+    env.policies["json.dumps_kwargs"] = {"ensure_ascii": False}
     return env
 
 
@@ -64,7 +65,7 @@ def _autolink_urls(text: str) -> str:
     return url_pattern.sub(replace_match, escaped)
 
 
-def render_html_string(report, offline: bool = False) -> str:
+def render_html_string(report, offline: bool = False, audit=None) -> str:
     """渲染为 HTML 字符串（不写文件）— 平台工具/无文件系统环境用。"""
     report.chart_data = compute_charts(report)
 
@@ -81,7 +82,7 @@ def render_html_string(report, offline: bool = False) -> str:
 
     template = env.get_template("base.html.j2")
     return template.render(
-        report=report,
+        report=report, audit=audit,
         report_json=_safe(report.to_dict()),
         chart_json=_safe(report.chart_data),
         offline=offline, echarts_js=echarts_js,

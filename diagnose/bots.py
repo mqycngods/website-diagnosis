@@ -76,11 +76,17 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
             try:
                 r = get(url, timeout=timeout, headers={"User-Agent": meta["ua"]})
             except Exception as e:
+                if scope:
+                    probe["block_reason"] = "未测量"
+                    return probe
                 probe["blocked"] = True
                 probe["block_reason"] = f"request_error: {e}"
                 return probe
             body = r.text or ""
             probe["status"] = r.status_code
+            if scope and r.access["state"] != "normal":
+                probe["block_reason"] = "未测量"
+                return probe
             if r.status_code == 429 or r.status_code == 503:
                 if attempt == 0 and delay > 0:
                     time.sleep(delay * 3)
@@ -91,7 +97,7 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
             elif r.status_code in (403, 406):
                 probe["blocked"] = True
                 probe["block_reason"] = f"http_{r.status_code}"
-            elif is_challenge_page(body, r.status_code):
+            elif not scope and is_challenge_page(body, r.status_code):
                 probe["blocked"] = True
                 probe["block_reason"] = "challenge_page"
             else:
@@ -106,23 +112,41 @@ def probe_bots(url: str, timeout: int = 15, delay: float = 1.0) -> dict:
         probe["block_reason"] = f"http_{probe['status']}"
         return probe
 
+    from .scope import active_scope
+    scope = active_scope.get()
     # 串行重放：并发会触发 WAF 的速率限制，把限流误判成针对性封禁
     for name, meta in AI_CRAWLERS.items():
-        result["probes"].append(_probe_one(name, meta))
+        if scope and scope.stopped:
+            result["error"] = "访问受限，未完成模拟探测"
+            result["verdict"] = "INCONCLUSIVE"
+            return result
+        probe = _probe_one(name, meta)
+        if scope and (scope.stopped or probe["block_reason"] == "未测量"):
+            result["error"] = "访问受限或响应异常，模拟探测未完成"
+            result["verdict"] = "INCONCLUSIVE"
+            return result
+        result["probes"].append(probe)
         if delay > 0:
             time.sleep(delay)
 
     result["probes"].sort(key=lambda p: list(AI_CRAWLERS).index(p["bot"]))
 
+    result.update(summarize(result["probes"]))
+    return result
+
+
+def summarize(probes):
+    """Use the collector's scoring rules for both collection and historical verification."""
+    result = {"class_scores": {}}
     # 分类得分：每类 100 - 100*受阻占比；总分为检索0.5/传统0.35/训练0.15 加权
     by_class = {c: [] for c in BOT_CLASSES}
-    for p in result["probes"]:
+    for p in probes:
         by_class[p["class"]].append(p)
     for cls in BOT_CLASSES:
-        probes = by_class[cls]
-        if probes:
-            blocked = sum(1 for p in probes if p["blocked"])
-            result["class_scores"][cls] = max(0, round(100 * (1 - blocked / len(probes))))
+        group = by_class[cls]
+        if group:
+            blocked = sum(1 for p in group if p["blocked"])
+            result["class_scores"][cls] = max(0, round(100 * (1 - blocked / len(group))))
         else:
             result["class_scores"][cls] = None
 

@@ -41,7 +41,7 @@ def analyze(signals: dict) -> list:
                     "url": {"value": url, "location": "page"},
                     "authority_links_count": {"value": 0, "location": "external_links"},
                 },
-                impact="主页是品牌权威性的核心入口；缺少指向 Wikipedia/权威媒体/官方社交的链接，AI 无法快速确认品牌的站外存在。",
+                impact="本次首页样本未提供所查站外资料的核对入口。请确认是否有适用且可靠的公开来源。",
                 fix="在主页页脚或 About 区域补 3-5 个权威外链：官方 YouTube/LinkedIn/X/Facebook、Crunchbase、Amazon Brand Store、媒体报道页。",
                 layer="domain",
                 page_url=url,

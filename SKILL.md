@@ -1,9 +1,25 @@
 ---
 name: site-diagnosis-zh
-description: 中文官网 GEO 优化报告生成器。输入一个 URL，产出一份带图表的单文件中文 HTML 客户交付报告。诊断 AI 可引用性、爬虫可达性、Schema、品牌实体、技术基础，由 agent 完成评分与中文撰写，脚本完成确定性采集、报告数据构建与渲染。适用于 Claude Code、Codex 及任意能执行 Python 与读写文件的 agent 环境。
+description: 官网技术诊断、单页 SEO、反爬挑战、AI 可爬性和深度站审。输入一个 URL，产出一份带图表的单文件中文 HTML 客户交付报告。诊断 AI 可引用性、爬虫可达性、Schema、品牌实体、技术基础，由 agent 完成评分与中文撰写，脚本完成确定性采集、报告数据构建与渲染。适用于 Claude Code、Codex 及任意能执行 Python 与读写文件的 agent 环境。
 ---
 
 # GEO Diagnosis Skill（site-diagnosis-zh）
+
+## 逐页核对搜索证据
+
+用含查询参数的完整地址核对跳转、抓取权限和规范页。输出隐藏查询参数。末跳冲突、地址已脱敏或链未完时，先补原始记录。同址多次响应逐条列出，状态或指令冲突时核对时间、UA 和原文。片段与未知响应不能排除未见的指令。仅 div、span 和 section 的 data-nosnippet 计入局部排除。aria-hidden 单独出现时仍核对屏幕可见的验证提示、正文、金额及交易限定。内联样式只检查可判定的声明，外部样式和脚本需补渲染证据。订阅、划线旧价、市场或条件不清的报价待核。
+
+## 先确定范围
+
+三种模式均可加 --search-evidence 文件路径，按最终 URL 核 robots、页面与响应头指令、摘要限制、静态和渲染正文、GSC 实时与收录。逐页证据写入 audit.json 的 search 和 HTML。缺证据就留待核，抓取许可与收录状态分别报告。
+
+离线响应和采集目录中保留每跳完整地址或明确标注 query_hidden。查询已裁掉时不得把无参页的状态、指令或 GSC 记录套给终点。同一起点分次核对终点，同一终点再对照响应头。核对顶层与末跳差异，不使用中间响应的指令。正文不可读时可记录已见的 meta 阳性，仍须单列完整性和访问限制。报价先核所属标题、订阅条件及旧价标记，复杂样式和多条件报价待人工核对。
+
+默认用 `python report.py audit --work work --out result` 复用已有采集。单页用 `--mode page` 或 `--html page.html`，深度检查用 `--mode deep`。用户明确提供的搜索意图用 `--intent`，组织官网用 `--organization-url`。不要从本地文件名猜页型或网址。参数、授权范围和离线响应格式见 [README](README.md)。
+
+先查响应记录，验证、限流或拒绝即停，不跟随验证页或切换身份。没有可核实正文时只给访问证据和同条件复测方法。模拟 UA 与平台实际访问分开，不能据此建议仅凭 UA 放行。搜索意图、事实差异和实体归属都要人工核对。附加证据不重复计入已有发现或分数。
+
+下面的采集和补采流程仅用于已获授权的站级任务。单页、已有材料和离线任务在指定范围完成后直接交付。旧命令 collect 包含 UA 模拟，需事先获准。站外品牌查询另加 `--allow-brand-lookup`，不得自动开启。性能只读已有授权结果。
 
 ## Purpose
 
@@ -16,7 +32,7 @@ description: 中文官网 GEO 优化报告生成器。输入一个 URL，产出�
 
 ## Input
 
-- **必需**：目标 URL（http/https）
+- **站级在线采集**需确认公开目标 URL（http/https）
 - **可选**：品牌名（不填则从域名推断）
 
 ## Architecture（双脑结构，先懂再用）
@@ -121,10 +137,10 @@ python report.py collect <url> --out "$RUN_DIR/work/"
 | `bots.json` | AI 爬虫 UA 重放实测（谁被拦/被放行/被收费） |
 | `citability.json` | 正文段落可引用性逐段评分 + 页面均分 |
 | `schema.json` | JSON-LD 清单（Present/Broken/Missing/NotSampled 四态）+ sameAs 链接 |
-| `brand.json` | 品牌站外实体（Wikipedia/Wikidata API 验证） |
+| `brand.json` | 获准后查询品牌站外实体（Wikipedia/Wikidata API） |
 | `technical.json` | 安全头矩阵 + HTTPS + llms.txt |
 | `articles.json` | 抽样文章页（新鲜度与 Article/Person schema 是文章级信号） |
-| `pages.json` | 功能页发现（Support/FAQ/Contact/About/Warranty，含 `/blogs/faq` 类非标准路径）：`found` 为真实抓到、`missing` 为未发布——agent 只诊断 `found`，对 `missing` 写建设性建议，不虚构 URL。功能页同时进入 signals/issues 管线（覆盖 H1/meta/canonical 等页面级规则）。**注意两个例外**：① FAQ —— 若 `schema.json` 显示 FAQPage 已 Present（内嵌在博客/产品页），则「缺独立 FAQ 页」不构成 GEO finding；② Contact —— 若 Organization 已配置 `contactPoint` 或首页/页脚/About 页正文有可见联系方式，则「缺独立 Contact 页」不构成 GEO finding |
+| pages.json | 功能页发现。仅核真实正文。未发现不代表未发布，问答和联系方式可在其他页面。 |
 | `signals.json` | 纯事实信号（meta/author/entity/content，value+location+raw 契约） |
 | `issues.json` | checks 规则引擎产出：每条带稳定规则 ID（GEO-XXX-NNN）+ 结构化证据 |
 
@@ -190,7 +206,7 @@ python3 -m json.tool "$RUN_DIR/work/scores.json" > /dev/null && echo OK
   - **P1 段（本月可完成）**：注册/认领已有平台公司页（LinkedIn / YouTube / Crunchbase / Trustpilot / Amazon Brand Store），把已核验 URL 写进 Organization.sameAs。这部分工作量小、直接影响 sameAs 是否生效，应归 P1。
   - **P3 段（长期）**：Wikidata / Wikipedia 词条。需要积累 2 篇以上独立主流媒体报道，可能耗时数周到数月，归 P3。
 - **不拆的红线**：当拆分会导致多个任务的「涉及页面」「前置依赖」「负责人」完全相同时，说明不该拆。每个任务卡必须有自己独立的执行上下文。
-- **P0 任务聚焦**：P0 只放真正阻塞性 + 修复成本低的工作，理想 3–5 项。如果 P0 超过 6 项，说明有的任务其实是 P1（重要但不阻塞），降级。
+- 仅列有对应证据的 P0 项，可为空。
 - **P2/P3 取舍**：与 GEO 弱相关的顺手优化（如补安全头、加 referrer-policy）合并到维护任务里作为 checklist，**不单独占任务卡**——除非该问题被评分卡定为 Critical/High。
 
 **任务粒度自审清单**（写完后必过一遍）：
@@ -198,7 +214,7 @@ python3 -m json.tool "$RUN_DIR/work/scores.json" > /dev/null && echo OK
 1. 任务总数是否在 8–14 区间？
 2. 是否有 ≥2 个任务的「涉及页面」完全相同？若有，能否合并为一个任务，用子项表达？
 3. 是否有 ≥2 个任务的「前置依赖」互相重叠？若有，说明它们本质是同一件事的不同侧面。
-4. 每个 P0 任务是否都是「不做就阻塞其他工作」或「修复成本低但影响面大」？否则降到 P1。
+4. 每条 P0 是否有明确受影响地址、证据和复测条件？
 5. 是否有任务做的事其实是另一任务的子步骤（如「写 sameAs 数组」和「注册 Wikidata 词条」本质是同一条 brand 工作流）？
 
 **任务字段（每个任务必填）**：
@@ -222,12 +238,12 @@ status           未开始 / 进行中 / 已完成
 
 | 级别 | 触发条件 |
 |---|---|
-| P0 | 命中五类 GEO 阻塞之一（详见 `prompts/score.md` 的 Critical 判定依据）：① 抓取通道被切断（UA 拦截 / 检索类爬虫被禁 / 无 SSR / 正文被墙 / 页面发现不了 / 全面 5xx 或极慢）② 抓到了但读不出内容（核心信息在图片视频 PDF / 无标题层级 / 营销短句堆砌）③ 读懂了但不敢引用（身份数据自相矛盾 / 实体跨处冲突 / 无结构化作者组织 / 零数据零来源零署名）④ 实体锚定断裂（无 Organization / sameAs 为空 / 下游实体不指回上游 / 无稳定 `@id`）⑤ 时效性准阻塞（无任何机器可读日期） |
+| P0 | 限本次确认的访问失败、关键规则冲突或实体事实冲突。缺可选标记、日期、篇幅、模拟 UA 和静态壳不自动定级。 |
 | P1 | 对核心 GEO 能力有明显帮助：品牌实体（含 Organization schema、sameAs 配置、**已有平台官方账号注册与回链**）、Schema 关键类型、核心产品/服务页、内容结构 |
 | P2 | 内容增强、FAQ、页面细节、引用信号、辅助内容 |
 | P3 | 低影响优化、长期内容建设（如 Wikidata / Wikipedia 词条、持续 Digital PR）、非核心页面、可选增强 |
 
-**P0 的红线**：Critical 是「通路问题」和「可信度崩塌问题」，不是「内容质量问题」。修复成本只影响排序，不影响定级——Wikidata 词条、媒体报道积累、外部品牌档案建设即使影响大，也绝不进 P0。
+成本仅影响排期。核对采样范围和未知项，禁止从局部证据推断整站的收录和引用。
 
 **排序逻辑（不要按 P0→P1 机械排）**：综合 优先级 × 耗时 × 依赖 × 难度，输出真实可执行的顺序。例：补 sameAs 依赖 Organization 存在；作者冲突修复要先于内容改写；P0 里 5 分钟的排前面、半天的排后面。
 
@@ -264,9 +280,9 @@ status           未开始 / 进行中 / 已完成
 
 > ❗ **真实性红线**：成立时间、公司地址、用户数、覆盖国家、响应速度、产品参数、保修政策、媒体评分、作者身份和社交账号必须有可核验来源。无法确认时应删除相关字段，不得把占位值、推测数据或虚构评价发布到线上。
 
-> ❗ **P0 前置修改判定**：{与诊断报告 `executive_summary.p0_blocking_note` 保持同一口径。有 P0：「当前官网不可直接 GEO 优化，包含 N 项 P0 级任务需修改后进行；在这些问题修复之前，其余优化动作难以生效。」无 P0：「可进行 GEO 优化，以下内容可慢慢调整。」}
+> 本次需先核对哪些网址和事实，受影响的工作有哪些？与报告 p0_blocking_note 保持一致。
 
-{2–4 行：列出这些 P0 项分别卡住哪条下游链路（如 Organization 缺失 → Product/Article 无法引用实体 `@id`），以及在它们上线前不建议启动的任务编号。无 P0 时省略此段。}
+列出每项直接影响与待复测内容。若没有确定阻塞，说明未测范围。
 
 ## 一、诊断基线与优化重点
 {一段综合判断 + 六维基线表格：维度 | 基线 | 主要证据 | 阶段目标}

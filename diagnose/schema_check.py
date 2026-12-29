@@ -15,6 +15,7 @@ from .fetch import extract_sameas
 # 用父类型标注是有效实现（Shopify 默认如此）
 ARTICLE_FAMILY = ("Article", "NewsArticle", "BlogPosting")
 
+# 仅为本地评分保留既有权重，不用于判定 Google 要求或 P0。
 # 关键类型 → (典型宿主页类型, 基础影响权重)
 # 宿主页类型：anywhere（任何页面都可能出现）/ article（文章页）/ product（产品页）
 GEO_CRITICAL = {
@@ -23,7 +24,6 @@ GEO_CRITICAL = {
     "Article":       ("article",  "Critical"),   # 含 NewsArticle/BlogPosting
     "WebSite":       ("anywhere", "Medium"),
     "BreadcrumbList": ("anywhere", "Medium"),
-    "FAQPage":       ("anywhere", "Medium"),
     "LocalBusiness": ("anywhere", "High"),
     "Product":       ("product",  "Medium"),     # 电商场景升至 High
     "Service":       ("product",  "Medium"),
@@ -148,7 +148,7 @@ def check_schema(structured_data, sampled: dict = None, is_ecommerce: bool = Fal
             inventory.append({
                 "schema_type": "Article（含 NewsArticle/BlogPosting）" if t == "Article" else t,
                 "status": "Broken",
-                "impact": "Critical",  # 损坏比缺失更严重——可能触发 Google 惩罚
+                "impact": "Critical",  # 损坏比缺失更严重——仅核受影响的块与适用功能
                 "error": note_detail.get("error", ""),
                 "raw_preview": note_detail.get("raw_preview", ""),
             })

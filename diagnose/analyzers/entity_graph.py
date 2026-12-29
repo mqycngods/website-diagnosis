@@ -48,7 +48,7 @@ def analyze(signals: dict) -> list:
                         "location": "global",
                     },
                 },
-                impact="主页是品牌的「官方声明」页，AI 模型构建品牌实体时优先看主页；主页缺 Organization 意味着品牌识别依赖子页，权重分散且可能产生实体冲突。",
+                impact="请结合首页正文和其他官方资料核对组织身份。",
                 fix="在主页 <head> 中补 Organization JSON-LD，含 name/url/logo/sameAs/foundingDate/address/contactPoint 等字段；@id 用 https://domain/#org 稳定片段标识符。",
                 layer="template",
                 page_url=main_url,
@@ -72,7 +72,7 @@ def analyze(signals: dict) -> list:
                 category="entity_graph",
                 kind="organization_no_sameas",
                 severity="High",
-                title="Organization schema 缺 sameAs，品牌实体无法与外部图谱对齐",
+                title="Organization schema 缺 sameAs，需核对品牌的外部资料",
                 evidence={
                     "organization": {
                         "value": {"name": primary.get("name"),
@@ -81,7 +81,7 @@ def analyze(signals: dict) -> list:
                         "location": "schema.Organization",
                     },
                 },
-                impact="AI 模型无法将品牌与 Wikipedia/Wikidata/Crunchbase/LinkedIn 等外部实体绑定，品牌被识别为普通字符串而非稳定实体。在「最佳 X 品牌」类 AI 答案中很难被引用。",
+                impact="核对是否存在能消除同名歧义的官方资料，避免误连。",
                 fix="在 Organization schema 中补 sameAs 数组，至少包含 YouTube / LinkedIn / Crunchbase / Trustpilot / Amazon Brand Store 4-8 条真实存在的官方账号。中期推进 Wikidata 词条（需 2 篇以上独立主流媒体报道）。",
                 layer="domain",
                 page_url=primary.get("page_url", main_url),
@@ -102,7 +102,7 @@ def analyze(signals: dict) -> list:
                     "organization_url": {"value": primary.get("page_url"),
                                          "location": "page"},
                 },
-                impact="AI 无法抽取品牌创立时间、总部地点、联系方式等事实，知识图谱聚合度低。",
+                impact="当前标记提供的组织资料有限，请核对可见正文中的相关事实。",
                 fix="在 Organization schema 中补 foundingDate / address (PostalAddress) / contactPoint (ContactPoint)。",
                 layer="template",
                 page_url=primary.get("page_url", main_url),
@@ -127,7 +127,7 @@ def analyze(signals: dict) -> list:
                         {"@id": k, "pages": v} for k, v in ids_map.items()
                     ]},
                 },
-                impact="同一品牌在不同页面被识别为不同实体，知识图谱碎片化，AI 无法聚合。",
+                impact="跨页面的实体标识不完整，需要核对是否指向同一个品牌。",
                 fix="统一全站 Organization @id（建议用 https://domain/#org 这种稳定片段标识符），并在 Product/Article/Person 中通过 @id 引用它。",
                 layer="domain",
             ))
@@ -159,7 +159,7 @@ def analyze(signals: dict) -> list:
                              "location": "Product.brand"},
                 "affected_pages": {"value": pages[:5], "location": "multiple pages"},
             },
-            impact=f"AI 无法将 Product.brand 解析为 Brand 实体，品牌关联失败。{len(products_no_type)} 个产品页同时存在此问题，说明是模板级 bug。",
+            impact=f"{len(products_no_type)} 个样本的品牌类型待核。请检查字段值和模板。",
             fix='将 Product.brand 改为 {"@type": "Brand", "name": "品牌名", "@id": "https://domain/#brand"}。' +
                 f"涉及 {len(products_no_type)} 个产品页，建议在产品详情页模板中一处修复全部。",
             layer="template",
@@ -179,7 +179,7 @@ def analyze(signals: dict) -> list:
                 "organization_id": {"value": org_id, "location": "Organization.@id"},
                 "affected_pages": {"value": pages[:5], "location": "multiple pages"},
             },
-            impact=f"Product 与 Organization 是断开的两个节点，AI 无法建立「产品属于品牌」的图谱关系。{len(products_no_id_ref)} 个产品页受影响。",
+            impact=f"{len(products_no_id_ref)} 个产品页未通过该标识关联组织，需核实产品与品牌的实际关系。",
             fix=f'在 Product.brand 中加 "@id": "{org_id}" 引用 Organization。' +
                 f"涉及 {len(products_no_id_ref)} 个产品页，建议改模板统一处理。",
             layer="template",
@@ -240,7 +240,7 @@ def analyze(signals: dict) -> list:
                                 "location": art.get("location")},
                     "page": {"value": art.get("page_url"), "location": "page"},
                 },
-                impact="文章与品牌是断开的节点，无法建立「文章由品牌发布」的图谱关系。",
+                impact="样本中未见发布方标识关联，需核实文章的实际发布方。",
                 fix=f'在 Article.publisher 中加 "@id": "{org_id}" 引用 Organization。',
                 layer="template",
                 page_url=art.get("page_url", main_url),

@@ -120,14 +120,7 @@ def fetch_core(url: str) -> dict:
 # ── 工具 2：爬虫实测 + 可引用性 ─────────────────────────────
 
 def _apply_robots_cap(bots: dict, robots: dict) -> dict:
-    """声明层 vs 实测层一致性约束：robots.txt 全禁时，实测可达性不得满分。
-
-    背景：robots.txt 是「合同」，UA 重放是「现状」。OpenAI/Anthropic 的爬虫
-    当前可能忽略 robots 继续抓（实测 200），但政策随时收紧——声明全禁
-    意味着「配置意图就是不让爬」，与实测满分矛盾。封顶 60 分，报告里
-    才不会同时出现「P0 阻塞」与「可达性满分」。
-    封顶时在 bots 里写入人类可读原因，供模板与平台 agent 引用。
-    """
+    """Local diagnostic scoring only. Training policy cannot establish a search block."""
     if not isinstance(bots, dict) or not isinstance(robots, dict):
         return bots
     if not robots.get("exists"):
@@ -143,9 +136,8 @@ def _apply_robots_cap(bots: dict, robots: dict) -> dict:
             bots["robots_cap_reason"] = (
                 f"robots.txt 对 {len(blocked_names)} 个爬虫声明全禁"
                 f"（{'、'.join(blocked_names[:4])}{' 等' if len(blocked_names) > 4 else ''}）。"
-                "UA 重放实测虽全部可达，但配置意图与现状矛盾——爬虫当前忽略 robots 继续抓，"
-                "一旦其政策收紧，可达性将即刻归零。实测分由 100 封顶至 60，"
-                "修复 robots.txt 后自动恢复。")
+                f"本批模拟 UA 对照得分为 {score}，按声明封顶至 60。"
+                "综合评分含训练类爬虫。搜索权限请按逐地址 Googlebot 规则和实际访问日志另核。")
     return bots
 
 
@@ -433,9 +425,11 @@ def analyze(fetch_page: dict, articles: dict, pages_audit: dict,
     # P0 阻塞判定（规则同源的唯一来源：报告横幅/执行清单/评分对齐都消费它）
     try:
         from .blockers import compute_p0_blockers
+        from .context import date_samples, dated_page
+        samples = date_samples(articles, fetch_page.get("url") or url or "", fetch_page.get("query_sample"))
         out["p0_blockers"] = compute_p0_blockers(
-            fetch=fetch_page, bots=bots or {}, schema=schema,
-            issues=issues, articles=articles, robots=robots)
+            fetch=dated_page(fetch_page), bots=bots or {}, schema=schema,
+            issues=issues, articles={"pages": samples}, robots=robots)
     except Exception as e:
         out["p0_blockers"] = _err(f"阻塞判定失败：{e}")
 

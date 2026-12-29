@@ -1,8 +1,7 @@
-"""覆盖完备性分析：页面级必备元素是否齐全。
+"""页面级编辑建议。缺项不等于 Google 抓取或收录失败。
 
 通用规则：
 - 列表页（H1 为 blog/news/products 等通用词）应有更语义的标题与描述
-- 文章页 Article.description 不应为空
 - 所有页面应有非空 meta_description
 - H1 不应为空、不应过于通用
 - 每页都应有 canonical / og:title / og:image
@@ -67,7 +66,7 @@ def analyze(signals: dict) -> list:
                     "url": {"value": url, "location": "page"},
                     "title": {"value": _v(meta.get("title")), "location": "<title>"},
                 },
-                impact="H1 是 AI 与搜索引擎识别页面主题的最高权重信号；缺失时只能靠 title/H2 间接推断，页面主题识别模糊。",
+                impact="核对读者能否从可见主标题和正文识别页面主题。",
                 fix="为该页模板补一个语义化 H1（与 title 保持一致的栏目/页面名）。",
                 layer="template", page_url=url,
             ))
@@ -80,8 +79,8 @@ def analyze(signals: dict) -> list:
                     "h1": {"value": h1, "location": "HTML <h1>"},
                     "url": {"value": url, "location": "page"},
                 },
-                impact="H1 是搜索引擎与 AI 识别页面主题的核心信号；过于通用的 H1（如 blog/news）无法让 AI 判断页面是关于什么的。",
-                fix="把 H1 改为语义化的栏目名称，例如「Botslab Blog - AI Vision Security Insights」，而非单纯「blog」。",
+                impact="通用标题可能缺少区分不同栏目所需的主题信息。",
+                fix="把 H1 改为语义化的栏目名称，写清栏目面向的读者和主题。",
                 layer="template", page_url=url,
             ))
 
@@ -94,27 +93,10 @@ def analyze(signals: dict) -> list:
                     "url": {"value": url, "location": "page"},
                     "title": {"value": _v(meta.get("title")), "location": "<title>"},
                 },
-                impact="SERP 摘要不可控，AI 检索时无法拿到页面级描述，影响点击率与引用率。",
-                fix="为该页面撰写 155 字符内的 meta description，概括页面核心价值。",
+                impact="搜索摘要可能来自页面正文，需核对标题与正文是否清楚说明用途。",
+                fix="为该页面撰写准确简明的 meta description，概括页面核心价值。",
                 layer="template", page_url=url,
             ))
-
-        # 规则 3：Article.description 空
-        for art in (_v(entity.get("articles")) or []):
-            if not art.get("description"):
-                raw_issues.append(make_issue(
-                    category="coverage", kind="article_description_empty", severity="Medium",
-                    title="Article schema 的 description 字段为空",
-                    evidence={
-                        "article_headline": {"value": (art.get("headline") or "")[:60],
-                                             "location": art.get("location")},
-                        "meta_description": {"value": (_v(meta.get("meta_description")) or "")[:100],
-                                             "location": '<meta name="description">'},
-                    },
-                    impact="Google AIO / Perplexity 在引用文章时优先读 Article.description；为空则回退到正文随机抽取，摘要质量不可控。",
-                    fix="为 Article.description 填入与正文一致的简短摘要；可复用经过编辑确认的 meta description。",
-                    layer="template", page_url=url,
-                ))
 
         # 规则 4：og:title / og:image 缺失
         if not _v(meta.get("og_title")):
@@ -122,7 +104,7 @@ def analyze(signals: dict) -> list:
                 category="coverage", kind="og_title_missing", severity="Low",
                 title="缺 og:title",
                 evidence={"url": {"value": url, "location": "page"}},
-                impact="社交平台分享时无法显示标题，link 卡片失效。",
+                impact="部分平台可能采用其他标题，需在实际分享渠道复核。",
                 fix='补 <meta property="og:title">。',
                 layer="template", page_url=url,
             ))
@@ -131,7 +113,7 @@ def analyze(signals: dict) -> list:
                 category="coverage", kind="og_image_missing", severity="Low",
                 title="缺 og:image",
                 evidence={"url": {"value": url, "location": "page"}},
-                impact="社交平台分享无预览图，点击率下降。",
+                impact="部分平台可能使用其他图片，需在实际分享渠道复核。",
                 fix="补 1200x630 的 og:image。",
                 layer="template", page_url=url,
             ))
@@ -142,37 +124,12 @@ def analyze(signals: dict) -> list:
                 category="coverage", kind="canonical_missing", severity="Medium",
                 title="页面缺 canonical 链接",
                 evidence={"url": {"value": url, "location": "page"}},
-                impact="搜索引擎无法判断主页面，可能导致权重分散（特别是带 UTM 参数的 URL）。",
+                impact="若存在重复地址，核对重定向、内链和地图是否共同指向首选版本。",
                 fix='在 <head> 中加 <link rel="canonical" href="...">。',
                 layer="template", page_url=url,
             ))
 
-    # ─── 规则 6：FAQ 判定树（GEO-COV-008） ─────────────────────
-    # 只报「FAQ 页真实存在且有问答内容，但未标注 FAQPage schema」这一确定形态；
-    # 「全站无 Q&A」的建设性建议按 score.md 留给 agent 判断，脚本不越权。
-    site = signals.get("site") or {}
-    faq = (site.get("functional") or {}).get("faq")
-    if faq and faq.get("status") and faq["status"] < 400 \
-            and not faq.get("has_faq_schema") and (faq.get("word_count") or 0) >= 100:
-        elsewhere = bool(site.get("faqpage_on_content_pages"))
-        raw_issues.append(make_issue(
-            category="coverage", kind="faq_content_without_schema",
-            severity="Medium" if elsewhere else "High",
-            title=f"FAQ 页已有 {faq.get('word_count')} 词问答内容但未标注 FAQPage schema",
-            evidence={
-                "faq_page": {"value": faq.get("url"), "location": "functional page"},
-                "word_count": {"value": faq.get("word_count"), "location": "page"},
-                "faqpage_elsewhere": {"value": elsewhere,
-                                      "location": "content pages structured_data"},
-            },
-            impact=("FAQ 页是问答内容的权威宿主，但 AI 只能读到纯文本，无法提取结构化问答对；"
-                    "Google AIO / Perplexity 的问答型答案优先引用带 FAQPage 标注的页面。"
-                    + ("（产品/文章页已检出 FAQPage，定级降为 Medium——但 FAQ 页本体仍是未标注状态。"
-                       if elsewhere else "")),
-            fix="为 FAQ 页模板补 FAQPage JSON-LD：把现有问答对逐个映射为 Question/acceptedAnswer。这是「已有内容补标注」，零内容创作成本。",
-            layer="template", page_url=faq.get("url") or "",
-        ))
-
+    # Optional fields and FAQ markup do not determine Search access.
     return _aggregate_by_kind(raw_issues)
 
 

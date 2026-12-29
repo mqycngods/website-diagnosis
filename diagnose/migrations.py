@@ -19,7 +19,10 @@ def normalize_schema(schema: dict, fetch: dict) -> dict:
     """
     if not _ok(schema):
         return schema
-    inv = schema.get("inventory") or []
+    # Keep observed types, ignore obsolete missing-only checklist rows.
+    inv = [dict(row) for row in schema.get("inventory") or []
+           if not (row.get("schema_type")=="FAQPage" and row.get("status")=="Missing")]
+    schema = dict(schema, inventory=inv)
     names = {i.get("schema_type") for i in inv}
     already = any("含" in (n or "") for n in names) or \
         any(i.get("status") == "NotSampled" for i in inv)

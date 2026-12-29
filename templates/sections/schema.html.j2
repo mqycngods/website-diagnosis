@@ -22,7 +22,7 @@
   {% endif %}
   <div class="chart-grid">
     <div class="chart-card">
-      <header><h3>覆盖概览 <span class="hint-icon" data-hint="统计 GEO 关键 Schema 类型（Organization / WebSite / LocalBusiness / Article / Product / FAQPage / BreadcrumbList / Person / Service）在已抓取页面中的覆盖情况。已具备 = 检测到该类型 JSON-LD；缺失 = 已抓宿主页但未检测到；未采样 = 宿主页未被抓取，无法判定。" role="img" aria-label="说明">?</span></h3></header>
+      <header><h3>覆盖概览 <span class="hint-icon" data-hint="统计 GEO 关键 Schema 类型（Organization / WebSite / LocalBusiness / Article / Product / BreadcrumbList / Person / Service）在已抓取页面中的覆盖情况。已具备 = 检测到该类型 JSON-LD；缺失 = 已抓宿主页但未检测到；未采样 = 宿主页未被抓取，无法判定。" role="img" aria-label="说明">?</span></h3></header>
       <div class="pad" style="text-align:center">
         <p style="margin:0 0 4px;font-size:12px;color:var(--muted)">{{ sch.total_blocks }} 个 JSON-LD 块 · {{ sch.types_found | length }} 种类型</p>
         <p style="margin:0 0 12px;font-size:12px;color:var(--muted)">采样：首页{% if sampled.article_pages %} + {{ sampled.article_pages }} 文章页{% endif %}{% if sampled.product_pages %} + {{ sampled.product_pages }} 产品页{% else %}（未含产品页）{% endif %}</p>
@@ -51,11 +51,11 @@
           <p style="margin:0;font-size:12px;color:var(--ink)">ⓘ <b>{{ sch.field_issues | length }} 处字段级质量问题</b>——详见下方「覆盖情况」。</p>
         </div>
         {% endif %}
-        {% if sch.is_ecommerce %}<p style="font-size:12px;color:var(--muted);margin:10px 0 0">检测到电商站特征 — Product Schema 是 AI 购物推荐的核心实体，权重已按 High 计。</p>{% endif %}
+        {% if sch.is_ecommerce %}<p style="font-size:12px;color:var(--muted);margin:10px 0 0">检测到电商站特征，本报告将 Product 标记列为 High。</p>{% endif %}
       </div>
     </div>
     <div class="chart-card">
-      <header><h3>sameAs 实体链接 <span class="hint-icon" data-hint="从所有 JSON-LD 块中提取 sameAs 属性的 URL 数量。sameAs 是 Organization / Person schema 中声明「这个实体也在这些平台存在」的链接（如 Wikipedia、LinkedIn、Crunchbase），是 GEO 中最有影响力的单一属性——帮助 AI 引擎把网站与知识图谱中的实体绑定，消除品牌歧义。" role="img" aria-label="说明">?</span></h3></header>
+      <header><h3>sameAs 实体链接 <span class="hint-icon" data-hint="从所有 JSON-LD 块中提取 sameAs 属性的 URL 数量。sameAs 是 Organization / Person schema 中声明「这个实体也在这些平台存在」的链接（如 Wikipedia、LinkedIn、Crunchbase），请核对这些地址是否对应同一实体。" role="img" aria-label="说明">?</span></h3></header>
       <div class="pad" style="text-align:center">
         <p style="margin:0 0 4px;font-size:12px;color:var(--muted)">GEO 最有影响力的单一属性</p>
         <p style="margin:0 0 12px;font-size:12px;color:var(--muted)">链接站外权威资料，帮助 AI 确认品牌实体</p>
@@ -94,7 +94,7 @@
         {% set _ = inv_map.update({i.schema_type: i}) %}
       {% endfor %}
 
-      {# ===== 详情 Tabs：语法错误 / 字段级质量 / 页面 Schema 缺失 ===== #}
+      {# ===== 详情 Tabs：语法错误 / 字段级质量 / 样本未见的标记 ===== #}
       {% set tab_id = "schemaTabs" %}
       <div class="schema-tabs" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;overflow:hidden">
         <div class="schema-tabs-nav" style="display:flex;border-bottom:1px solid var(--line);background:rgba(0,0,0,.02)">
@@ -109,14 +109,14 @@
           </button>
           {% endif %}
           <button type="button" class="schema-tab-btn" data-tab="pages" style="flex:1;padding:10px 12px;background:transparent;border:none;border-bottom:2px solid transparent;cursor:pointer;font-size:12.5px;color:var(--muted);font-weight:500">
-            📄 页面 Schema 缺失 <span style="margin-left:4px;padding:1px 6px;background:rgba(198,40,40,.12);color:#c62828;border-radius:8px;font-size:11px">{{ n_missing }}</span>
+            📄 样本未见的标记 <span style="margin-left:4px;padding:1px 6px;background:rgba(198,40,40,.12);color:#c62828;border-radius:8px;font-size:11px">{{ n_missing }}</span>
           </button>
         </div>
 
         {# ===== Tab 1: 语法错误（autofixed）===== #}
         {% if sch.autofixed_count %}
         <div class="schema-tab-pane" data-pane="syntax" style="display:none;padding:14px 16px">
-          <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">脚本已自动修复用于分析；<strong>线上源文件仍是坏的</strong>，Google / AI 引擎看到的是原始版本，可能解析失败。需修改对应页面/CMS模板。</p>
+          <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">脚本仅为分析修复了样本。请核对原始标记和当前模板是否仍有解析错误。</p>
           <div style="display:flex;flex-direction:column;gap:8px">
             {% for t, items in sch.autofixed.items() %}
               {% for it in items %}
@@ -148,7 +148,7 @@
         {# ===== Tab 2: 字段级质量问题 ===== #}
         {% if sch.field_issues %}
         <div class="schema-tab-pane" data-pane="field" style="display:none;padding:14px 16px">
-          <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">不影响 JSON 解析，但影响 AI 引擎对内容的提取质量与信任度。</p>
+          <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">JSON 可以解析，字段内容仍需与页面逐项核对。</p>
           <div style="display:flex;flex-direction:column;gap:8px">
             {% for fi in sch.field_issues %}
             <div style="padding:10px 12px;background:rgba(2,119,189,.04);border-radius:6px;font-size:12px">
@@ -175,7 +175,7 @@
         </div>
         {% endif %}
 
-        {# ===== Tab 3: 页面 Schema 缺失（原 page_groups 块）===== #}
+        {# ===== Tab 3: 样本未见的标记（原 page_groups 块）===== #}
         <div class="schema-tab-pane" data-pane="pages" style="display:none;padding:14px 16px">
           <div style="display:flex;flex-direction:column;gap:10px">
             {% for pg in page_groups %}
@@ -231,7 +231,7 @@
                     <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
                       <span style="color:#c62828">⚠</span>
                       <span style="color:var(--ink)"><b>{{ i.schema_type }}</b> 存在但损坏</span>
-                      <span style="color:var(--muted);font-size:11px">· 影响 Critical · 优先级高于「缺失」</span>
+                      <span style="color:var(--muted);font-size:11px">· 解析失败，核对受影响的实体和展示功能</span>
                     </div>
                     {% if i.error %}
                     <div style="margin-top:4px;font-family:var(--mono);font-size:11px;color:var(--muted);overflow-wrap:anywhere">错误：{{ i.error[:120] }}</div>
@@ -246,7 +246,7 @@
                   <div style="font-size:12px;display:flex;align-items:baseline;gap:8px">
                     <span style="color:var(--red)">✗</span>
                     <span style="color:var(--ink)">缺 <b>{{ i.schema_type }}</b></span>
-                    <span style="color:var(--muted);font-size:11px">· 影响 {{ i.impact }}</span>
+                    <span style="color:var(--muted);font-size:11px">· 按页型核对需要</span>
                   </div>
                   {% endfor %}
                 </div>
@@ -266,15 +266,7 @@
             </div>
             {% endfor %}
 
-            {% if "FAQPage" in inv_map and inv_map["FAQPage"].status == "Missing" %}
-            <div style="border:1px dashed var(--line);border-radius:8px;padding:12px 14px;background:rgba(0,0,0,.02)">
-              <div style="display:flex;align-items:baseline;gap:8px">
-                <b style="font-size:13px">FAQPage</b>
-                <span style="font-size:11px;color:var(--muted)">· 影响 Medium</span>
-              </div>
-              <p style="margin:6px 0 0;font-size:12px;color:var(--muted)">全站未发布 FAQ 页（见「功能页发现」章节），无从标记。建议先建 <code style="font:11px var(--mono)">/faq</code> 页再补此 Schema。</p>
-            </div>
-            {% endif %}
+            <p>类型覆盖和分数仅是本地参考，不代表搜索准入要求。样本未检出不代表全站缺失。问答按读者需要组织，Google 已停止展示 FAQ 富结果。</p>
           </div>
         </div>
       </div>
@@ -303,7 +295,7 @@
         btns.forEach(function(b){
           b.addEventListener('click', function(){ activate(b.dataset.tab); });
         });
-        var first = btns[btns.length - 1].dataset.tab;  // 默认显示最后一个（页面 Schema 缺失）
+        var first = btns[btns.length - 1].dataset.tab;  // 默认显示最后一个（样本未见的标记）
         if (root.querySelector('[data-tab="syntax"]')) first = 'syntax';
         else if (root.querySelector('[data-tab="field"]')) first = 'field';
         activate(first);
@@ -311,7 +303,7 @@
       </script>
 
       <p style="margin:12px 0 0;padding:10px 12px;background:rgba(46,125,50,.04);font-size:12px;color:var(--muted)">
-        <b style="color:var(--ink)">阅读说明：</b>「语法错误」与「字段级质量」是 JSON-LD 内容级问题，修模板即可；「页面 Schema 缺失」是按页面分组的类型覆盖情况，用于规划补全哪些 Schema 类型。
+        <b style="color:var(--ink)">阅读说明：</b>「语法错误」与「字段级质量」是 JSON-LD 内容级问题，修模板即可；「样本未见的标记」是按页面分组的类型覆盖情况，用于规划补全哪些 Schema 类型。
       </p>
       </div>
     </details>

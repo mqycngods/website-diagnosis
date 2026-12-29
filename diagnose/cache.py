@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -34,12 +35,17 @@ class CachedResponse:
 
     def to_dict(self):
         return {"status_code": self.status_code, "headers": dict(self.headers),
+                "observed_at": getattr(self, "observed_at", None),
+                "byte_count": getattr(self, "byte_count", None),
                 "text": self.text, "url": self.url}
 
     @classmethod
     def from_dict(cls, d):
-        return cls(d["status_code"], d.get("headers") or {}, d.get("text") or "",
-                   d.get("url") or "")
+        result = cls(d["status_code"], d.get("headers") or {}, d.get("text") or "",
+                     d.get("url") or "")
+        result.observed_at = d.get("observed_at")
+        result.byte_count = d.get("byte_count")
+        return result
 
     @classmethod
     def from_response(cls, resp):
@@ -83,7 +89,20 @@ class FileCache:
         return None
 
     def set(self, url: str, ua: str, resp: CachedResponse):
+        from .access import contains_reference
+
         self._mem.set(url, ua, resp)
+        # Persist only responses that can be replayed unchanged without writing
+        # URL parameters or labelled request identifiers to disk.
+        # Never rewrite cached HTML. Skip ambiguous raw references, including
+        # relative attributes, JSON strings and query-only links.
+        if ("?" in url or "?" in resp.url or any("?" in str(v) for v in resp.headers.values())
+                or re.search(r"""[?][^\s"'<>]|<[^>]*[?]""", resp.text)
+                or re.search(r"&#(?:0*63|x0*3f);|&quest;", resp.text, re.I)
+                or any(re.search(r"(?:^|-)(?:request|reference)-(?:id|number)$", k, re.I)
+                       or contains_reference(str(v)) for k, v in resp.headers.items())
+                or contains_reference(resp.text)):
+            return
         try:
             (self.dir / f"{cache_key(url, ua)}.json").write_text(
                 json.dumps(resp.to_dict(), ensure_ascii=False), encoding="utf-8")

@@ -131,8 +131,9 @@ def test_render_requires_four_params():
 
 def test_diagnose_run_url_required():
     cfg = _agent_json()
-    tool = next(t for t in cfg["tools"] if t["tool_name_en"] == "diagnose_run")
-    assert tool["input_params"][0]["required"] is True
+    tool, = (t for t in cfg["tools"] if t["tool_name_en"] == "collect_fetch")
+    url, = (p for p in tool["input_params"] if p["field"] == "url")
+    assert url["required"] is True
 
 
 def test_rescan_body_is_flat():
