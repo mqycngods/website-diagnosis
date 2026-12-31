@@ -64,6 +64,13 @@ def _gather_page_entities(page: dict) -> dict:
     products = _find_type(sd, "Product")
     product_summaries = []
     for node, path in products:
+        offers = node.get("offers")
+        offer_node = offers[0] if isinstance(offers, list) and offers else (offers if isinstance(offers, dict) else {})
+        raw_price = offer_node.get("price") if isinstance(offer_node, dict) else None
+        try:
+            offer_price = float(raw_price) if raw_price not in (None, "") else None
+        except (TypeError, ValueError):
+            offer_price = None
         product_summaries.append({
             "name": node.get("name"),
             "@id": node.get("@id"),
@@ -72,7 +79,20 @@ def _gather_page_entities(page: dict) -> dict:
             "brand": node.get("brand"),
             "has_review": bool(node.get("review")),
             "has_aggregate_rating": bool(node.get("aggregateRating")),
-            "has_offers": bool(node.get("offers")),
+            "has_offers": bool(offers),
+            "offer_price": offer_price,
+            "offer_currency": offer_node.get("priceCurrency") if isinstance(offer_node, dict) else None,
+            "location": path,
+        })
+
+    webpages = _find_type(sd, "WebPage")
+    webpage_summaries = []
+    for node, path in webpages:
+        webpage_summaries.append({
+            "@id": node.get("@id"),
+            "url": node.get("url"),
+            "name": node.get("name"),
+            "inLanguage": node.get("inLanguage"),
             "location": path,
         })
 
@@ -98,6 +118,7 @@ def _gather_page_entities(page: dict) -> dict:
         "persons": person_summaries,
         "products": product_summaries,
         "articles": article_summaries,
+        "webpages": webpage_summaries,
     }
 
 

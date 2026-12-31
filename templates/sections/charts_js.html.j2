@@ -1,82 +1,225 @@
 <script>
 (function () {
-  if (typeof echarts === "undefined") return;
   var D = window.__CHART_DATA__ || {};
   var C = D.colors || {};
-  var charts = [];
-  function init(id, option) {
-    var el = document.getElementById(id);
-    if (!el || !option) return;
-    var ch = echarts.init(el, null, { renderer: "svg" });
-    ch.setOption(option); charts.push(ch);
+  var NS = "http://www.w3.org/2000/svg";
+
+  function el(tag, attrs, text) {
+    var node = document.createElementNS(NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) { node.setAttribute(k, String(attrs[k])); });
+    }
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
   }
-  var AXL = { color: C.muted, fontSize: 11 };
-  var SL = { lineStyle: { color: C.warm2 } };
-  var TT = { trigger: "item", backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 } };
-  var TTA = { trigger: "axis", backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 } };
 
-  // 仪表盘（嵌入综合评分深棕面板，配色调亮；隐藏 detail 数字避免与上方大数字重复）
-  if (D.gauge) init("chart-gauge", { series: [{
-    type: "gauge", startAngle: 210, endAngle: -30, min: 0, max: 100, radius: "98%", center: ["50%", "55%"],
-    axisLine: { lineStyle: { width: 12, color: [[0.4, "#e2603f"], [0.6, "#e2a23f"], [0.75, "#8fae93"], [1, "#6fae7d"] ] } },
-    pointer: { length: "55%", width: 4, itemStyle: { color: "#e4a080" } },
-    anchor: { show: true, size: 8, itemStyle: { color: "#e4a080" } },
-    axisTick: { distance: -12, length: 4, lineStyle: { color: "#2a211d", width: 1 } },
-    splitLine: { distance: -12, length: 12, lineStyle: { color: "#2a211d", width: 2 } },
-    axisLabel: { distance: 18, color: "#a9a096", fontSize: 9 },
-    title: { show: false },
-    detail: { show: false },
-    data: [{ value: D.gauge.score, name: D.gauge.label }]
-  }]});
+  function esc(s) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
 
-  // 雷达
-  if (D.radar) init("chart-radar", {
-    tooltip: {
-      trigger: "item",
-      backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 },
-      confine: true,
-      formatter: function () {
-        // hover 任意位置都显示所有维度分数（不含 note，note 由下方折叠面板承担）
-        var dims = D.radar.labels || [], vals = D.radar.values || [];
-        var html = "";
-        for (var i = 0; i < dims.length; i++) {
-          html += "<div style='margin:2px 0'><b>" + dims[i] + "</b>  " + vals[i] + " / 100</div>";
-        }
-        return html;
+  // 轻量交互浮层（复用于雷达图与柱状图）
+  var tip = document.getElementById("chart-tip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "chart-tip";
+    tip.style.cssText = "position:fixed;z-index:1001;display:none;max-width:340px;padding:10px 12px;background:#fffdf8;border:1px solid " + (C.line || "#ded6c8") + ";border-radius:6px;box-shadow:0 6px 20px rgba(39,35,19,.14);color:" + (C.ink || "#27231f") + ";font-size:12px;line-height:1.6;pointer-events:none;";
+    document.body.appendChild(tip);
+  }
+  function showTip(e, html) {
+    tip.innerHTML = html;
+    tip.style.display = "block";
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = Math.min(e.clientX + 14, window.innerWidth - tw - 10);
+    var y = e.clientY - th - 12;
+    if (y < 8) y = e.clientY + 14;
+    tip.style.left = Math.max(8, x) + "px";
+    tip.style.top = Math.max(8, y) + "px";
+  }
+  function hideTip() { tip.style.display = "none"; }
+
+  function polar(cx, cy, r, deg) {
+    var rad = -deg * Math.PI / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  }
+
+  // 1. 综合得分仪表盘（纯 SVG）
+  (function renderGauge() {
+    var host = document.getElementById("chart-gauge");
+    if (!host || !D.gauge) return;
+    var score = Math.max(0, Math.min(100, Number(D.gauge.score) || 0));
+    var cx = 110, cy = 92, r = 72;
+    var svg = el("svg", { viewBox: "0 0 220 132", width: "100%", height: "100%", role: "img", "aria-label": "综合评分仪表盘 " + score + " 分" });
+
+    function arcPath(v0, v1) {
+      var a0 = 210 - (v0 / 100) * 240;
+      var a1 = 210 - (v1 / 100) * 240;
+      var p0 = polar(cx, cy, r, a0);
+      var p1 = polar(cx, cy, r, a1);
+      var large = (v1 - v0) > 75 ? 1 : 0;
+      return "M " + p0[0].toFixed(2) + " " + p0[1].toFixed(2) + " A " + r + " " + r + " 0 " + large + " 1 " + p1[0].toFixed(2) + " " + p1[1].toFixed(2);
+    }
+
+    var bands = [[0, 40, "#e2603f"], [40, 60, "#e2a23f"], [60, 75, "#8fae93"], [75, 100, "#6fae7d"]];
+    bands.forEach(function (b) {
+      svg.appendChild(el("path", { d: arcPath(b[0], b[1]), fill: "none", stroke: b[2], "stroke-width": 11, "stroke-linecap": "butt" }));
+    });
+
+    for (var v = 0; v <= 100; v += 20) {
+      var deg = 210 - (v / 100) * 240;
+      var pOut = polar(cx, cy, r + 5.5, deg);
+      var pIn = polar(cx, cy, r - 5.5, deg);
+      svg.appendChild(el("line", { x1: pOut[0].toFixed(1), y1: pOut[1].toFixed(1), x2: pIn[0].toFixed(1), y2: pIn[1].toFixed(1), stroke: "#2a211d", "stroke-width": 2 }));
+      var pLbl = polar(cx, cy, r - 18, deg);
+      svg.appendChild(el("text", { x: pLbl[0].toFixed(1), y: (pLbl[1] + 3).toFixed(1), fill: "#a9a096", "font-size": 9, "text-anchor": "middle", "font-family": "ui-monospace,monospace" }, v));
+    }
+
+    var ndeg = 210 - (score / 100) * 240;
+    var tipPt = polar(cx, cy, 46, ndeg);
+    var leftPt = polar(cx, cy, 3.2, ndeg + 90);
+    var rightPt = polar(cx, cy, 3.2, ndeg - 90);
+    var backPt = polar(cx, cy, 10, ndeg + 180);
+    var polyPts = [tipPt, leftPt, backPt, rightPt].map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+    svg.appendChild(el("polygon", { points: polyPts, fill: "#e4a080" }));
+    svg.appendChild(el("circle", { cx: cx, cy: cy, r: 5.5, fill: "#e4a080", stroke: "#2a211d", "stroke-width": 1.5 }));
+
+    host.innerHTML = "";
+    host.appendChild(svg);
+  })();
+
+  // 2. 五维就绪度雷达图（纯 SVG）
+  (function renderRadar() {
+    var host = document.getElementById("chart-radar");
+    if (!host || !D.radar || !D.radar.labels || !D.radar.labels.length) return;
+    var labels = D.radar.labels, values = D.radar.values || [];
+    var n = labels.length, cx = 215, cy = 148, R = 94;
+    var svg = el("svg", { viewBox: "0 0 430 292", width: "100%", height: "100%", role: "img", "aria-label": "GEO 五维就绪度雷达图" });
+
+    var rings = [1.0, 0.75, 0.5, 0.25];
+    rings.forEach(function (ratio, idx) {
+      var pts = [];
+      for (var i = 0; i < n; i++) {
+        var deg = 90 - (360 * i / n);
+        var p = polar(cx, cy, R * ratio, deg);
+        pts.push(p[0].toFixed(1) + "," + p[1].toFixed(1));
       }
-    },
-    radar: { indicator: D.radar.labels.map(function (n) { return { name: n, max: 100 }; }),
-      radius: "78%", shape: "polygon", axisName: { color: C.ink2, fontSize: 11 },
-      splitArea: { areaStyle: { color: ["#faf7f0", "#f4efe5"] } },
-      axisLine: { lineStyle: { color: C.line } }, splitLine: { lineStyle: { color: C.warm2 } } },
-    series: [{ type: "radar", data: [{ value: D.radar.values, name: "得分",
-      areaStyle: { color: "rgba(201,85,44,0.18)" }, lineStyle: { color: C.orange, width: 2 },
-      itemStyle: { color: C.orange }, symbolSize: 6 }] }]
-  });
+      svg.appendChild(el("polygon", {
+        points: pts.join(" "),
+        fill: idx % 2 === 0 ? "#faf7f0" : "#f4efe5",
+        stroke: idx === 0 ? (C.line || "#ded6c8") : (C.warm2 || "#efe9dc"),
+        "stroke-width": 1
+      }));
+    });
 
-  // 五维度均值
-  if (D.dimension_bars) { var db = D.dimension_bars; init("chart-dimension-bars", {
-    tooltip: { trigger: "axis", backgroundColor: "#fffdf8", borderColor: C.line, textStyle: { color: C.ink, fontSize: 12 },
-      confine: true, extraCssText: "max-width:340px;white-space:normal;line-height:1.6;",
-      formatter: function (ps) {
-        var i = ps[0].dataIndex;
-        var h = "<div style='font-weight:600;margin-bottom:4px'>" + db.labels[i] +
-                " <span style='color:#7d7466;font-weight:400'>均值 " + db.values[i] + " / 满分 " + db.maxima[i] + "</span></div>";
-        if (db.descs && db.descs[i])   h += "<div style='margin-bottom:4px'><b>含义</b>：" + db.descs[i] + "</div>";
-        if (db.examples && db.examples[i]) h += "<div style='margin-bottom:4px'><b>满分示例</b>：" + db.examples[i] + "</div>";
-        if (db.hints && db.hints[i])   h += "<div style='color:#c9552c'><b>改写方向</b>：" + db.hints[i] + "</div>";
-        return h;
-      } },
-    grid: { left: 10, right: 60, top: 18, bottom: 8, containLabel: true },
-    xAxis: { type: "category", data: db.labels, axisLabel: { color: C.muted, fontSize: 11, interval: 0 }, axisLine: { lineStyle: { color: C.line } }, axisTick: { alignWithLabel: true } },
-    yAxis: { type: "value", axisLabel: AXL, splitLine: SL },
-    series: [
-      { type: "bar", data: db.maxima, barWidth: "52%", barGap: "-100%", silent: true, itemStyle: { color: C.warm2, borderRadius: [3, 3, 0, 0] }, tooltip: { show: false }, z: 1 },
-      { type: "bar", data: db.values, barWidth: "52%", z: 2, itemStyle: { color: C.orange, borderRadius: [3, 3, 0, 0] }, label: { show: true, position: "top", fontSize: 11, color: C.ink2 } }
-    ] }); }
+    for (var i = 0; i < n; i++) {
+      var deg = 90 - (360 * i / n);
+      var edge = polar(cx, cy, R, deg);
+      svg.appendChild(el("line", { x1: cx, y1: cy, x2: edge[0].toFixed(1), y2: edge[1].toFixed(1), stroke: C.line || "#ded6c8", "stroke-width": 1 }));
+    }
 
-  var rt;
-  window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { charts.forEach(function (c) { c.resize(); }); }, 120); });
-  window.addEventListener("beforeprint", function () { charts.forEach(function (c) { c.resize(); }); });
+    var dataPts = [];
+    for (var j = 0; j < n; j++) {
+      var val = Math.max(0, Math.min(100, Number(values[j]) || 0));
+      var deg = 90 - (360 * j / n);
+      dataPts.push(polar(cx, cy, R * (val / 100), deg));
+    }
+    svg.appendChild(el("polygon", {
+      points: dataPts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" "),
+      fill: "rgba(201,85,44,0.18)",
+      stroke: C.orange || "#c9552c",
+      "stroke-width": 2,
+      "stroke-linejoin": "round"
+    }));
+
+    var tipHtml = labels.map(function (lbl, idx) {
+      return "<div style='margin:2px 0'><b>" + esc(lbl) + "</b>　" + esc(values[idx]) + " / 100</div>";
+    }).join("");
+
+    dataPts.forEach(function (pt, idx) {
+      var dot = el("circle", { cx: pt[0].toFixed(1), cy: pt[1].toFixed(1), r: 4.2, fill: C.orange || "#c9552c", stroke: "#fffdf8", "stroke-width": 1.4, style: "cursor:pointer" });
+      dot.addEventListener("mousemove", function (e) { showTip(e, tipHtml); });
+      dot.addEventListener("mouseleave", hideTip);
+      svg.appendChild(dot);
+
+      var deg = 90 - (360 * idx / n);
+      var lp = polar(cx, cy, R + 16, deg);
+      var cosv = Math.cos(-deg * Math.PI / 180);
+      var sinv = Math.sin(-deg * Math.PI / 180);
+      var anchor = Math.abs(cosv) < 0.2 ? "middle" : (cosv > 0 ? "start" : "end");
+      var dy = sinv > 0.5 ? 10 : (sinv < -0.5 ? -2 : 4);
+      var lblNode = el("text", { x: lp[0].toFixed(1), y: (lp[1] + dy).toFixed(1), fill: C.ink2 || "#4a443b", "font-size": 11.5, "font-weight": 500, "text-anchor": anchor }, labels[idx] + " " + values[idx]);
+      svg.appendChild(lblNode);
+    });
+
+    svg.addEventListener("mousemove", function (e) { showTip(e, tipHtml); });
+    svg.addEventListener("mouseleave", hideTip);
+
+    host.innerHTML = "";
+    host.appendChild(svg);
+  })();
+
+  // 3. 可引用性五维度均值柱状图（纯 SVG）
+  (function renderDimBars() {
+    var host = document.getElementById("chart-dimension-bars");
+    if (!host || !D.dimension_bars || !D.dimension_bars.labels || !D.dimension_bars.labels.length) return;
+    var db = D.dimension_bars;
+    var labels = db.labels, vals = db.values || [], maxes = db.maxima || [];
+    var n = labels.length;
+    var W = 640, H = 240, padL = 38, padR = 24, padT = 24, padB = 38;
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var yMax = Math.max(30, Math.ceil(Math.max.apply(null, maxes.concat(vals, [10])) / 5) * 5);
+
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: "100%", height: "100%", role: "img", "aria-label": "段落可引用性五维度均值柱状图" });
+
+    var ticks = 4;
+    for (var t = 0; t <= ticks; t++) {
+      var v = Math.round(yMax * t / ticks);
+      var y = padT + plotH * (1 - v / yMax);
+      svg.appendChild(el("line", { x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1), stroke: t === 0 ? (C.line || "#ded6c8") : (C.warm2 || "#efe9dc"), "stroke-width": 1 }));
+      svg.appendChild(el("text", { x: padL - 8, y: (y + 3.5).toFixed(1), fill: C.muted || "#7d7466", "font-size": 10.5, "text-anchor": "end", "font-family": "ui-monospace,monospace" }, v));
+    }
+
+    var slot = plotW / n;
+    var barW = Math.min(54, slot * 0.48);
+
+    for (var i = 0; i < n; i++) {
+      (function (idx) {
+        var cx = padL + slot * (idx + 0.5);
+        var x = cx - barW / 2;
+        var mv = Number(maxes[idx]) || 0;
+        var vv = Number(vals[idx]) || 0;
+        var mh = plotH * (mv / yMax);
+        var vh = plotH * (vv / yMax);
+
+        var g = el("g", { style: "cursor:pointer" });
+        // 满分背景柱
+        if (mh > 0) {
+          g.appendChild(el("rect", { x: x.toFixed(1), y: (padT + plotH - mh).toFixed(1), width: barW.toFixed(1), height: mh.toFixed(1), rx: 3, fill: C.warm2 || "#efe9dc" }));
+        }
+        // 实测均值柱
+        if (vh > 0) {
+          g.appendChild(el("rect", { x: x.toFixed(1), y: (padT + plotH - vh).toFixed(1), width: barW.toFixed(1), height: vh.toFixed(1), rx: 3, fill: C.orange || "#c9552c" }));
+        }
+        // 数值标签
+        var labelY = padT + plotH - Math.max(vh, 0) - 6;
+        g.appendChild(el("text", { x: cx.toFixed(1), y: Math.max(14, labelY).toFixed(1), fill: C.ink2 || "#4a443b", "font-size": 11, "font-weight": 600, "text-anchor": "middle", "font-family": "ui-monospace,monospace" }, vv + "/" + mv));
+        // X 轴标签
+        g.appendChild(el("text", { x: cx.toFixed(1), y: H - 14, fill: C.muted || "#7d7466", "font-size": 11.5, "text-anchor": "middle" }, labels[idx]));
+        // 透明热区，方便 hover
+        g.appendChild(el("rect", { x: (padL + slot * idx).toFixed(1), y: padT, width: slot.toFixed(1), height: plotH + 26, fill: "transparent" }));
+
+        var h = "<div style='font-weight:600;margin-bottom:4px'>" + esc(labels[idx]) + " <span style='color:#7d7466;font-weight:400'>均值 " + esc(vv) + " / 满分 " + esc(mv) + "</span></div>";
+        if (db.descs && db.descs[idx]) h += "<div style='margin-bottom:4px'><b>含义</b>：" + esc(db.descs[idx]) + "</div>";
+        if (db.examples && db.examples[idx]) h += "<div style='margin-bottom:4px'><b>满分示例</b>：" + esc(db.examples[idx]) + "</div>";
+        if (db.hints && db.hints[idx]) h += "<div style='color:#c9552c'><b>改写方向</b>：" + esc(db.hints[idx]) + "</div>";
+
+        g.addEventListener("mousemove", function (e) { showTip(e, h); });
+        g.addEventListener("mouseleave", hideTip);
+        svg.appendChild(g);
+      })(i);
+    }
+
+    host.innerHTML = "";
+    host.appendChild(svg);
+  })();
 })();
 </script>

@@ -4,7 +4,7 @@
 
   <article class="verdict" style="margin-bottom:24px">
     <small>核心判断</small>
-    <p>{{ report.executive_summary.overall_assessment or report.description or "本报告基于官网实测数据生成，所有发现均引用真实观测证据；未能执行的检查在对应章节标注为「未测量」。" }}</p>
+    <p>{{ (report.executive_summary.overall_assessment or report.description or "本报告基于官网实测数据生成，所有发现均引用真实观测证据；未能执行的检查在对应章节标注为「未测量」。") | highlight | safe }}</p>
   </article>
 
   <div class="scoreboard" style="margin-bottom:24px">
@@ -40,7 +40,7 @@
             <span class="dim-note-score">{{ c.score }}<span class="dim-note-max"> / 100</span></span>
           </div>
           {% if c.note %}
-          <p class="dim-note-text">{{ c.note }}</p>
+          <p class="dim-note-text">{{ c.note | highlight | safe }}</p>
           {% else %}
           <p class="dim-note-text dim-note-empty">未测量或 agent 未提供评分理由</p>
           {% endif %}
@@ -49,5 +49,37 @@
       </ul>
     </div>
   </details>
+  {% endif %}
+
+  {# 核心高危发现 Top 3（首屏决策卡，点击直达附录完整证据） #}
+  {% set agent_findings = report.findings | rejectattr("source", "equalto", "analyzer") | list %}
+  {% set top_critical = agent_findings | selectattr("severity", "equalto", "Critical") | list %}
+  {% set top_high = agent_findings | selectattr("severity", "equalto", "High") | list %}
+  {% set top_findings = (top_critical + top_high)[:3] %}
+  {% if top_findings %}
+  <div class="exec-top-wrap" id="exec-top-findings">
+    <div class="exec-top-head">
+      <h4>优先修复的核心问题（Top {{ top_findings | length }}）</h4>
+      <span>按严重度筛选 · 点击卡片右上角查看完整证据与代码</span>
+    </div>
+    <div class="exec-top-grid">
+      {% for f in top_findings %}
+      {% set orig_idx = agent_findings.index(f) + 1 %}
+      {% set entry_id = "%02d" % orig_idx %}
+      <article class="exec-top-card sev-{{ f.severity }}">
+        <div class="exec-top-title-row">
+          <span class="exec-top-idx">#{{ entry_id }}</span>
+          <h5 class="exec-top-title">{{ f.title | highlight | safe }}</h5>
+          <span class="sev status {{ 'bad' if f.severity == 'Critical' else 'warn' }}">{{ f.severity_zh or f.severity }}</span>
+          <a href="#appendix-{{ entry_id }}" class="exec-top-link">查看完整证据 →</a>
+        </div>
+        <div class="exec-top-meta">
+          <div class="exec-top-box impact"><b>业务影响</b>{{ (f.impact or "—") | truncate(130, False, "…") | highlight | safe }}</div>
+          <div class="exec-top-box fix"><b>优先修复动作</b>{{ (f.fix or "—") | truncate(130, False, "…") | highlight | safe }}</div>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
   {% endif %}
 </section>

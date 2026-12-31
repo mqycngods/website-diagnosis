@@ -195,4 +195,59 @@ def analyze(signals: dict) -> list:
             page_url=actual_url or "",
         ))
 
+    # ─── 规则 5-6：跨页 Title / Meta Description 重复检测 ─────────
+    site_pages = [main] + (signals.get("article_pages") or []) + \
+                 (signals.get("product_pages") or []) + (signals.get("functional_pages") or [])
+    seen_urls = set()
+    title_groups = {}
+    desc_groups = {}
+    for pg in site_pages:
+        if not pg:
+            continue
+        pmeta = pg.get("meta") or {}
+        purl = _v(pmeta.get("url")) or pg.get("url") or ""
+        if not purl or purl in seen_urls:
+            continue
+        seen_urls.add(purl)
+        t_raw = (_v(pmeta.get("title")) or "").strip()
+        if t_raw:
+            title_groups.setdefault(_norm(t_raw), {"raw": t_raw, "urls": []})["urls"].append(purl)
+        d_raw = (_v(pmeta.get("meta_description")) or "").strip()
+        if d_raw:
+            desc_groups.setdefault(_norm(d_raw), {"raw": d_raw, "urls": []})["urls"].append(purl)
+
+    for grp in title_groups.values():
+        if len(grp["urls"]) >= 3:
+            issues.append(make_issue(
+                category="consistency",
+                kind="duplicate_titles_across_pages",
+                severity="High",
+                title=f"多页面共享完全相同的 <title>（{len(grp['urls'])} 个页面）",
+                evidence={
+                    "title": {"value": grp["raw"][:120], "location": "HTML <title>"},
+                    "affected_pages": {"value": grp["urls"][:10], "location": "multiple pages"},
+                },
+                impact="多个独立页面共用同一标题，搜索引擎与 AI 难以区分各页主题与搜索意图，容易造成站内互相稀释。",
+                fix="为每个独立栏目页、产品页和文章页配置唯一、准确反映页面核心主题的 <title>（建议 50–60 英文字符或 20–30 中文字符）。",
+                layer="template",
+                page_url=grp["urls"][0],
+            ))
+
+    for grp in desc_groups.values():
+        if len(grp["urls"]) >= 3:
+            issues.append(make_issue(
+                category="consistency",
+                kind="duplicate_descriptions_across_pages",
+                severity="Medium",
+                title=f"多页面共享完全相同的 Meta Description（{len(grp['urls'])} 个页面）",
+                evidence={
+                    "description": {"value": grp["raw"][:160], "location": 'HTML <meta name="description">'},
+                    "affected_pages": {"value": grp["urls"][:10], "location": "multiple pages"},
+                },
+                impact="全站共用模板摘要会降低搜索结果区分度，且无法为不同页面提供贴合各自主题的简明说明。",
+                fix="按页面核心内容分别为各栏目页与详情页撰写差异化 <meta description>。",
+                layer="template",
+                page_url=grp["urls"][0],
+            ))
+
     return issues

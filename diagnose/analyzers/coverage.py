@@ -126,13 +126,26 @@ def analyze(signals: dict) -> list:
                 fix='补 <meta property="og:title">。',
                 layer="template", page_url=url,
             ))
-        if not _v(meta.get("og_image")):
+        og_img = _v(meta.get("og_image")) or ""
+        if not og_img:
             raw_issues.append(make_issue(
                 category="coverage", kind="og_image_missing", severity="Low",
                 title="缺 og:image",
                 evidence={"url": {"value": url, "location": "page"}},
                 impact="社交平台分享无预览图，点击率下降。",
                 fix="补 1200x630 的 og:image。",
+                layer="template", page_url=url,
+            ))
+        elif re.search(r"(?:no[-_]?pic|no[-_]?img|no[-_]?image|placeholder|default[-_]?og)\b", og_img, re.I):
+            raw_issues.append(make_issue(
+                category="coverage", kind="og_image_placeholder", severity="Medium",
+                title="og:image 指向建站默认占位图",
+                evidence={
+                    "og_image": {"value": og_img, "location": '<meta property="og:image">'},
+                    "url": {"value": url, "location": "page"},
+                },
+                impact="社交平台或 AI 卡片抓取预览图时会展示缺图占位图，影响品牌专业形象与点击率。",
+                fix="将 og:image 替换为正式品牌/产品高清图（建议 1200×630 px）。",
                 layer="template", page_url=url,
             ))
 

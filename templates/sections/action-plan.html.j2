@@ -40,7 +40,7 @@
          即使 P0 桶为空（例如 finding 被 cap_severity_p0 降级）。
          用空状态占位渲染，避免锚点失效。 #}
       {% if tier == "P0" %}
-      <div class="action-tier" id="p0-tier">
+      <div class="action-tier action-tier-P0" id="p0-tier">
         <header class="action-tier-head">
           <h4 class="action-tier-title">{{ tier_label }}</h4>
           <small class="action-tier-hint">{{ tier_hint }}</small>
@@ -56,16 +56,16 @@
           <li class="issue-ref-item">
             {% if card_id %}
               <a href="#appendix-{{ card_id }}" class="issue-ref-id">#{{ card_id }}</a>
-              <span class="issue-ref-title">{{ a.title or a.action[:60] }}</span>
+              <span class="issue-ref-title">{{ (a.title or a.action[:60]) | highlight | safe }}</span>
               <a href="#appendix-{{ card_id }}" class="issue-ref-jump">→</a>
             {% else %}
               <details class="issue-ref-details">
                 <summary>
                   <span class="issue-ref-badge">{{ a.effort_zh or a.effort }}</span>
-                  <span class="issue-ref-title">{{ a.title or a.action[:60] }}</span>
+                  <span class="issue-ref-title">{{ (a.title or a.action[:60]) | highlight | safe }}</span>
                   <span class="issue-ref-expand-icon">▶</span>
                 </summary>
-                <p class="issue-ref-full">{{ a.action }}</p>
+                <p class="issue-ref-full">{{ a.action | highlight | safe }}</p>
               </details>
             {% endif %}
           </li>
@@ -78,7 +78,7 @@
         {% endif %}
       </div>
       {% elif group %}
-      <div class="action-tier">
+      <div class="action-tier action-tier-{{ tier }}">
         <header class="action-tier-head">
           <h4 class="action-tier-title">{{ tier_label }}</h4>
           <small class="action-tier-hint">{{ tier_hint }}</small>
@@ -94,16 +94,16 @@
           <li class="issue-ref-item">
             {% if card_id %}
               <a href="#appendix-{{ card_id }}" class="issue-ref-id">#{{ card_id }}</a>
-              <span class="issue-ref-title">{{ a.title or a.action[:60] }}</span>
+              <span class="issue-ref-title">{{ (a.title or a.action[:60]) | highlight | safe }}</span>
               <a href="#appendix-{{ card_id }}" class="issue-ref-jump">→</a>
             {% else %}
               <details class="issue-ref-details">
                 <summary>
                   <span class="issue-ref-badge">{{ a.effort_zh or a.effort }}</span>
-                  <span class="issue-ref-title">{{ a.title or a.action[:60] }}</span>
+                  <span class="issue-ref-title">{{ (a.title or a.action[:60]) | highlight | safe }}</span>
                   <span class="issue-ref-expand-icon">▶</span>
                 </summary>
-                <p class="issue-ref-full">{{ a.action }}</p>
+                <p class="issue-ref-full">{{ a.action | highlight | safe }}</p>
               </details>
             {% endif %}
           </li>

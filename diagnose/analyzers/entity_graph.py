@@ -246,4 +246,58 @@ def analyze(signals: dict) -> list:
                 page_url=art.get("page_url", main_url),
             ))
 
+    # ─── 规则 7：Product.offers 疑似占位低价（≤ 1 且多页复现） ────
+    low_price_products = [
+        p for p in all_products
+        if isinstance(p.get("offer_price"), (int, float)) and 0 < p["offer_price"] <= 1.0
+    ]
+    if len(low_price_products) >= 2:
+        affected = list(dict.fromkeys(p.get("page_url") for p in low_price_products if p.get("page_url")))
+        sample_price = low_price_products[0]["offer_price"]
+        sample_cur = low_price_products[0].get("offer_currency") or ""
+        issues.append(make_issue(
+            category="entity_graph",
+            kind="product_placeholder_price",
+            severity="Critical",
+            title=f"产品页 Product.offers 疑似占位低价（{sample_price} {sample_cur}，出现于 {len(affected)} 个产品页）".strip(),
+            evidence={
+                "price": {"value": f"{sample_price} {sample_cur}".strip(), "location": "Product.offers.price"},
+                "affected_pages": {"value": affected[:10], "location": "multiple pages"},
+            },
+            impact="多个产品页输出近似 1 元/1 美元的模板占位价，易被搜索引擎或 AI 购物/采购系统误读为真实单价，构成严重的价格与交易事实冲突。",
+            fix="核实实际报价模式：若为 B2B 定制/询盘类产品，清除虚构的占位 Offer.price 并改用询盘入口；若确有公开标准单价，替换为与页面可见价格完全一致的真实报价。",
+            layer="template",
+            page_url=affected[0] if affected else main_url,
+        ))
+
+    # ─── 规则 8：WebPage.url 全站硬编码指向同一非当前页 URL ────────
+    all_webpages = g.get("webpages", []) or []
+    hardcoded_wp = {}
+    for wp in all_webpages:
+        wp_url = (wp.get("url") or "").strip().rstrip("/")
+        pg_url = (wp.get("page_url") or "").strip().rstrip("/")
+        if wp_url and pg_url and wp_url != pg_url:
+            hardcoded_wp.setdefault(wp_url, {"pages": [], "names": set()})
+            if pg_url not in hardcoded_wp[wp_url]["pages"]:
+                hardcoded_wp[wp_url]["pages"].append(wp.get("page_url"))
+            if wp.get("name"):
+                hardcoded_wp[wp_url]["names"].add(wp["name"])
+    for target_url, info in hardcoded_wp.items():
+        if len(info["pages"]) >= 2:
+            issues.append(make_issue(
+                category="entity_graph",
+                kind="webpage_url_hardcoded",
+                severity="High",
+                title=f"WebPage Schema 的 url 疑似模板硬编码（{len(info['pages'])} 个页面均指向 {target_url}）",
+                evidence={
+                    "hardcoded_url": {"value": target_url, "location": "WebPage.url"},
+                    "webpage_names": {"value": sorted(info["names"])[:5], "location": "WebPage.name"},
+                    "affected_pages": {"value": info["pages"][:10], "location": "multiple pages"},
+                },
+                impact="多个不同页面的 WebPage 结构化实体全部声明为同一其他地址，导致搜索引擎无法将各页实体与规范 URL 正确对齐。",
+                fix="修改全站 JSON-LD 模板，使每个页面的 WebPage.@id、WebPage.url 与 WebPage.name 动态读取当前页规范地址与真实标题。",
+                layer="template",
+                page_url=info["pages"][0],
+            ))
+
     return issues
