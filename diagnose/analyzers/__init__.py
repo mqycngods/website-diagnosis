@@ -22,6 +22,8 @@ RULES = {
     ("consistency", "author_mismatch_template"):  {"id": "GEO-CON-002", "weight": 9, "name": "作者署名模板级系统性冲突"},
     ("consistency", "title_mismatch"):            {"id": "GEO-CON-003", "weight": 2, "name": "title 与 og:title 差异过大"},
     ("consistency", "canonical_og_url_mismatch"): {"id": "GEO-CON-004", "weight": 3, "name": "canonical 与 og:url 不一致"},
+    ("consistency", "duplicate_titles_across_pages"):       {"id": "GEO-CON-005", "weight": 7, "name": "多页面共享相同 Title"},
+    ("consistency", "duplicate_descriptions_across_pages"): {"id": "GEO-CON-006", "weight": 5, "name": "多页面共享相同 Meta Description"},
 
     ("entity_graph", "homepage_missing_organization"): {"id": "GEO-ENT-001", "weight": 9, "name": "主页缺 Organization schema"},
     ("entity_graph", "organization_no_sameas"):        {"id": "GEO-ENT-002", "weight": 9, "name": "Organization 缺 sameAs"},
@@ -31,6 +33,8 @@ RULES = {
     ("entity_graph", "product_brand_no_id_ref"):       {"id": "GEO-ENT-006", "weight": 4, "name": "Product.brand 未引用 Organization @id"},
     ("entity_graph", "person_no_worksfor"):            {"id": "GEO-ENT-007", "weight": 2, "name": "Person 缺 worksFor"},
     ("entity_graph", "article_publisher_no_id"):       {"id": "GEO-ENT-008", "weight": 2, "name": "Article.publisher 未关联 Organization"},
+    ("entity_graph", "product_placeholder_price"):     {"id": "GEO-ENT-009", "weight": 8, "name": "Product.offers 疑似占位低价"},
+    ("entity_graph", "webpage_url_hardcoded"):         {"id": "GEO-ENT-010", "weight": 7, "name": "WebPage.url 模板硬编码错指"},
 
     ("coverage", "h1_too_generic"):            {"id": "GEO-COV-001", "weight": 5, "name": "H1 过于通用"},
     ("coverage", "meta_description_missing"):  {"id": "GEO-COV-002", "weight": 3, "name": "缺 meta description"},
@@ -40,6 +44,7 @@ RULES = {
     ("coverage", "canonical_missing"):         {"id": "GEO-COV-006", "weight": 3, "name": "缺 canonical"},
     ("coverage", "h1_missing"):                {"id": "GEO-COV-007", "weight": 2, "name": "页面缺 H1"},
     ("coverage", "faq_content_without_schema"): {"id": "GEO-COV-008", "weight": 6, "name": "FAQ 页有内容但缺 FAQPage schema"},
+    ("coverage", "og_image_placeholder"):      {"id": "GEO-COV-009", "weight": 4, "name": "og:image 指向占位图"},
 
     ("argumentation", "high_absolute_density"):          {"id": "GEO-ARG-001", "weight": 4, "name": "绝对化表述密度高"},
     ("argumentation", "no_authority_external_links"):    {"id": "GEO-ARG-002", "weight": 6, "name": "无独立第三方外链"},

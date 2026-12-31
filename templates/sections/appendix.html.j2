@@ -22,12 +22,12 @@
 
         <div class="finding-col">
           <h5>业务影响</h5>
-          <p>{{ f.impact | autolink | safe }}</p>
+          <p>{{ f.impact | highlight | safe }}</p>
         </div>
 
         <div class="finding-col">
           <h5>证据</h5>
-          <p>{{ f.evidence | autolink | safe }}</p>
+          <p>{{ f.evidence | highlight | safe }}</p>
         </div>
 
         <div class="finding-col finding-fix">
@@ -35,7 +35,7 @@
             <h5>建议动作</h5>
             {% if f.owner_zh %}<span class="finding-owner">负责人 · {{ f.owner_zh }}</span>{% endif %}
           </div>
-          <p>{{ f.fix | autolink | safe or "—" }}</p>
+          <p>{{ (f.fix | highlight | safe) if f.fix else "—" }}</p>
           {% if f.code_example %}
           <details class="code-fold">
             <summary>

@@ -455,11 +455,46 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
 .finding-meta-row{display:flex;gap:6px;align-items:center;padding:12px 22px 0;margin-bottom:4px}
 @keyframes appendix-flash{0%{background:#fdf3e7}100%{background:#fffdf8}}
 .finding-fold.flash{animation:appendix-flash 1.5s ease-out}
+
+/* ── 首屏核心高危发现 Top 3 卡片 ─────────────────────────── */
+.exec-top-wrap{margin-top:24px}
+.exec-top-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 12px}
+.exec-top-head h4{margin:0;font:600 15.5px/1.4 "PingFang SC",sans-serif;color:var(--ink)}
+.exec-top-head span{font-size:12px;color:var(--muted)}
+.exec-top-grid{display:grid;grid-template-columns:1fr;gap:14px}
+.exec-top-card{border:1px solid var(--line);border-left:4px solid var(--orange);border-radius:var(--r-md);background:var(--white);padding:16px 20px;box-shadow:var(--shadow-flat)}
+.exec-top-card.sev-Critical{border-left-color:var(--red);background:linear-gradient(180deg,#fffaf8 0%,#ffffff 38%)}
+.exec-top-card.sev-High{border-left-color:var(--orange);background:linear-gradient(180deg,#fffcf7 0%,#ffffff 38%)}
+.exec-top-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.exec-top-idx{font:700 12px/1 var(--mono);color:var(--orange)}
+.exec-top-card.sev-Critical .exec-top-idx{color:var(--red)}
+.exec-top-title{margin:0;flex:1;min-width:220px;font:600 15px/1.45 "PingFang SC",sans-serif;color:var(--ink)}
+.exec-top-link{font-size:12px;color:var(--orange);text-decoration:none;white-space:nowrap;font-weight:600}
+.exec-top-link:hover{text-decoration:underline}
+.exec-top-meta{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;font-size:13px;line-height:1.7;color:var(--ink-2)}
+.exec-top-box{padding:10px 14px;border-radius:var(--r-sm);border:1px solid var(--line-soft);background:#fbf9f4}
+.exec-top-box.fix{background:#f7f1e6;border-color:#e5d3b7}
+.exec-top-box b{display:block;font:700 10.5px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px}
+.exec-top-box.impact b{color:var(--red)}
+.exec-top-box.fix b{color:var(--orange)}
+@media(max-width:720px){.exec-top-meta{grid-template-columns:1fr}}
+
+/* ── 语义高亮体系（克制暖纸风，一眼抓住重点） ─────────────── */
+.hl-alert{display:inline;padding:1px 5px;border-radius:3px;background:#fcedea;color:#9b2f21;font-weight:600}
+.hl-metric{display:inline;padding:1px 5px;border-radius:3px;background:#faf0e3;color:#a84119;font-weight:600}
+.hl-ok{display:inline;padding:1px 5px;border-radius:3px;background:#eaf3ec;color:#2e5f40;font-weight:600}
+.hl-code{display:inline;padding:1px 5px;border-radius:3px;background:#f1ebe0;color:#3d352c;font:500 .91em/1.4 var(--mono)}
+
+/* 强化「核心判断」与行动清单分组色标 */
+article.verdict{border-left:4px solid var(--orange)!important;background:linear-gradient(180deg,#fffcf6 0%,#fffdf8 100%)!important}
+article.verdict p{font-size:14px;line-height:1.85;color:var(--ink)}
+.action-tier-P0 .issue-ref-item{border-left:3px solid var(--red)}
+.action-tier-P1 .issue-ref-item{border-left:3px solid var(--orange)}
+.action-tier-P2 .issue-ref-item{border-left:3px solid var(--amber)}
+.action-tier-P3 .issue-ref-item{border-left:3px solid var(--green)}
 </style>
 {% if offline and echarts_js %}
 <script>{{ echarts_js | safe }}</script>
-{% else %}
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
 {% endif %}
 </head>
 <body>
@@ -480,6 +515,7 @@ span.hint-icon:hover{color:var(--orange);border-color:var(--orange)}
       <div class="toc-group-title">01 总览</div>
       <a href="#p0-gate" class="toc-sub">P0 前置修改判定</a>
       <a href="#geo-score" class="toc-sub">分析总结 · GEO 就绪度评分</a>
+      <a href="#exec-top-findings" class="toc-sub">优先修复高危问题</a>
     </div>
 
     {# GROUP 02 — GEO DIAGNOSIS #}

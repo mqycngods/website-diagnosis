@@ -22,7 +22,7 @@ def _aggregate_entities_all_pages(main_page: dict, articles: dict,
     返回 {page_url, entity_fields...} 列表，供 entity_graph 做跨页面对比。
     功能页纳入聚合（About 页常带 Organization），但不进作者/内容类规则的判定范围。
     """
-    out = {"organizations": [], "persons": [], "products": [], "articles": []}
+    out = {"organizations": [], "persons": [], "products": [], "articles": [], "webpages": []}
 
     def add(page_dict):
         if "error" in page_dict:
@@ -37,6 +37,8 @@ def _aggregate_entities_all_pages(main_page: dict, articles: dict,
             out["products"].append({"page_url": url, **p})
         for a in ent["articles"]:
             out["articles"].append({"page_url": url, **a})
+        for wp in ent.get("webpages", []):
+            out["webpages"].append({"page_url": url, **wp})
 
     add(main_page)
     for p in articles.get("pages", []) or []:

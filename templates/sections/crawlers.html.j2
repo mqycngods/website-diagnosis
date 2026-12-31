@@ -9,11 +9,14 @@
     {{ m.not_measured("爬虫可达性", "python report.py collect <url>（bots）") }}
   {% else %}
   {% set n_blocked = bots.probes | selectattr("blocked") | list | length %}
+  {% set n_core_blocked = bots.probes | rejectattr("class", "equalto", "extension") | selectattr("blocked") | list | length %}
+  {% set n_ext_blocked = bots.probes | selectattr("class", "equalto", "extension") | selectattr("blocked") | list | length %}
   {% set n_payment = bots.probes | selectattr("payment_required") | list | length %}
+  {% set robots_zh = {"ALLOWED": "允许", "PARTIALLY_BLOCKED": "部分路径受限", "BLOCKED": "禁止", "NO_RULE": "未单独声明"} %}
   <div class="bigflag {{ 'good' if bots.verdict in ('OPEN','HEALTHY_PUBLISHER') else 'bad' }}">
     <h3>整体态势：{{ bots.verdict_zh or bots.verdict }}{% if bots.overall_score is not none %} · {{ bots.overall_score }}/100{% endif %}</h3>
     <p>
-      实测 {{ bots.probes | length }} 个爬虫，{{ n_blocked }} 个受阻。
+      实测 {{ bots.probes | length }} 个爬虫，其中核心 AI 与搜索爬虫受阻 {{ n_core_blocked }} 个{% if n_ext_blocked %}，扩展生态爬虫受阻/异常 {{ n_ext_blocked }} 个（不影响核心 AI 搜索）{% endif %}。
       {% if bots.wafs_detected %}WAF/CDN：{{ bots.wafs_detected | map(attribute="product") | join("、") }}。{% endif %}
       {% if bots.verdict == "HEALTHY_PUBLISHER" %}拦训练、放检索属健康出版方姿态，不计为问题。{% endif %}
     </p>
@@ -46,7 +49,7 @@
             {% elif p.blocked %}<span class="status bad">被拦</span>
             {% else %}<span class="status good">可达</span>{% endif %}
           </td>
-          <td><small style="color:var(--muted)">{{ report.robots.ai_crawler_status.get(p.bot, "—") }}</small></td>
+          <td><small style="color:var(--muted)">{% set rs = report.robots.ai_crawler_status.get(p.bot, "") %}{{ robots_zh.get(rs, rs or "—") }}</small></td>
         </tr>
         {% endfor %}
       </tbody>
@@ -69,7 +72,7 @@
             {% elif p.blocked %}<span class="status bad">被拦</span>
             {% else %}<span class="status good">可达</span>{% endif %}
           </td>
-          <td><small style="color:var(--muted)">{{ report.robots.ai_crawler_status.get(p.bot, "—") }}</small></td>
+          <td><small style="color:var(--muted)">{% set rs = report.robots.ai_crawler_status.get(p.bot, "") %}{{ robots_zh.get(rs, rs or "—") }}</small></td>
         </tr>
         {% endfor %}
       </tbody>
